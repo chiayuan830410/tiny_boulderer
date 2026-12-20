@@ -18,6 +18,8 @@ export interface Statics {
   zc: number;                            // 重心離牆面多遠（由骨架算出來，傳進來的）
   force: Partial<Record<Limb, Vec3>>;    // 每個支點對身體的力（x 右、y 沿牆面上、z 離開牆面）
   effort: Partial<Record<Limb, number>>; // 出力比例 = 力 ÷ 力量上限
+  mus?: Record<string, number>;          // 每組肌群的出力比例（SPEC 第 24 節；由 sim 補上）
+  weakest?: string;                      // 撐不住時，是哪組肌群超出上限
 }
 
 // 手抓岩點：橫向摩擦、往牆裡拉的能力（內凹程度）、力量上限（體重倍數）
@@ -29,6 +31,7 @@ export const HAND: Record<Exclude<HoldType, 'foot'>, { mu: number; pullIn: numbe
   crimp: { mu: 0.4, pullIn: 0.9, max: 0.7 },
   sloper: { mu: 0.5, pullIn: 0.25, max: 0.6 },
 };
+const HAND_W = 4;
 const FOOT_MU = 0.8, FOOT_HOOK = 0.3, FOOT_MAX = 2.0;
 const WALL_FOOT_MU = 0.7, WALL_HAND_MU = 0.5, WALL_HAND_MAX = 0.6;
 export const HOLD_Z = 0.05;            // 岩點受力位置離牆面多遠
@@ -75,7 +78,8 @@ export function solveStatics(sup: Support[], cx: number, cy: number, angle: numb
   if (hip) cols.push([0, 0, 1, 0, 0, 0]);
   const b = [0, cg, -sg, -zc * cg, 0, 0]; // 力矩是對「重心在牆面上的投影點」算的，重心離牆的距離讓重力多出一個力矩
   const hi = new Float64Array(n).fill(10);
-  const fmax = sup.map(maxForce), w = fmax.map(f => 1 / (f * f));
+  // 分配力的原則：整體出力最小，而且手的出力算得比腳貴（HAND_W 倍）——腿比手有力又耐久，能用腳撐的就不用手拉（SPEC 24.4）
+  const fmax = sup.map(maxForce), w = fmax.map((f, i) => (sup[i].kind === 'hand' || sup[i].kind === 'handWall' ? HAND_W : 1) / (f * f));
   const RHO = 30, A = new Float64Array(n * 6);
   for (let j = 0; j < n; j++) for (let k = 0; k < 6; k++) A[j * 6 + k] = cols[j][k];
   const AtA = new Float64Array(n * n);

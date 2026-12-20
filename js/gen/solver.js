@@ -1,5 +1,5 @@
-import { autoPelvis, autoTarget } from "../core/body.js?v=42da64d9be";
-import { HOLD_REACH, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=42da64d9be";
+import { autoPelvis, autoTarget } from "../core/body.js?v=1bfc380f50";
+import { HOLD_REACH, peakFatigue, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=1bfc380f50";
 const L = ["lh", "rh", "lf", "rf"];
 function poseEval(s, ids) {
   L.forEach((l, i) => {
@@ -11,7 +11,7 @@ function poseEval(s, ids) {
   return { ok: b.st.ok, cost: b.cost, y: b.p.y };
 }
 const poseOk = (s, ids) => poseEval(s, ids).ok;
-function findPath(w, limit = 500) {
+function findPath(w, limit = 800) {
   const s = newState(w);
   const sh = w.holds.filter((h) => h.start && h.type !== "foot").map((h) => h.id), sf = w.holds.filter((h) => h.start && h.type === "foot").map((h) => h.id);
   const top = w.holds.find((h) => h.top);
@@ -37,7 +37,7 @@ function findPath(w, limit = 500) {
       for (let c = st; from.get(key(c)); c = from.get(key(c)).prev) moves.unshift(from.get(key(c)).move);
       return { start: [["lh", sh[0]], ["rh", sh[1]], ["lf", sf[0]], ["rf", sf[1]]], moves, popped };
     }
-    const here = g + 4 * ev.cost + 1.5 * Math.max(0, ev.y - py) ** 2;
+    const here = g + 1.5 * ev.cost + 1.5 * Math.max(0, ev.y - py) ** 2;
     for (let i = 0; i < 4; i++) for (const id of i < 2 ? handHolds : all) {
       if (id === st[i]) continue;
       const n = st.slice();
@@ -54,9 +54,11 @@ function findPath(w, limit = 500) {
 }
 function simulate(w, path, pause = 2, watch) {
   const s = newState(w), dt = 1 / 30;
+  let peak = 0;
   const run = (sec) => {
     for (let i = 0; i < sec / dt && s.phase === "climb"; i++) {
       step(s, dt);
+      peak = Math.max(peak, peakFatigue(s));
       if (watch) watch(s);
     }
   };
@@ -69,7 +71,7 @@ function simulate(w, path, pause = 2, watch) {
     endDrag(s);
     return true;
   };
-  let peak = 0, ok = path.start.every(mv);
+  let ok = path.start.every(mv);
   for (const m of path.moves) {
     if (!ok) break;
     run(pause);
@@ -77,10 +79,8 @@ function simulate(w, path, pause = 2, watch) {
       ok = false;
       break;
     }
-    peak = Math.max(peak, s.pump.lh, s.pump.rh);
   }
   if (ok) run(4);
-  peak = Math.max(peak, s.pump.lh, s.pump.rh);
   return { topped: s.phase === "top", peak, time: s.time, stamina: s.stamina, reason: s.fallReason };
 }
 export {

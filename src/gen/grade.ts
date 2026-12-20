@@ -3,8 +3,8 @@ import { Wall } from '../core/types.js';
 import { RouteSpec, generate } from './generator.js';
 import { Path, Trial, findPath, simulate } from './solver.js';
 
-/** pump 最高值的門檻：低於第 k 個就是 Vk；超過最後一個或模擬會掉，就是超過 V6 */
-export const GRADE_PEAKS = [8, 16, 26, 38, 52, 68, 88];
+/** 「所有肌群裡最累的那個」最高值的門檻（SPEC 24.4）：低於第 k 個就是 Vk；超過最後一個或模擬會掉，就是超過 V6 */
+export const GRADE_PEAKS = [14, 22, 31, 41, 53, 67, 85];
 export const MAX_GRADE = 6;
 
 export function gradeOf(t: Trial): number {

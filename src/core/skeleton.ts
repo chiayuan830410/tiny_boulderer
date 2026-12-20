@@ -13,6 +13,7 @@ export interface Skeleton {
   elbow: { l: V3; r: V3 }; knee: { l: V3; r: V3 };
   hand: { l: V3; r: V3 }; foot: { l: V3; r: V3 };
   com: V3; // 重心：各段身體照重量加權
+  bad: Record<Limb, number>; // 每一肢超出關節活動度多少（0 = 都在範圍內；SPEC 22.3）
 }
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -25,7 +26,7 @@ const mid = (a: V3, b: V3, t = 0.5): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[
  * 不能穿進牆（z ≥ MIN_Z）、不能超過 zMax（膝蓋用：不能跑到身後）。都不符合時挑違反最少的。
  * 回傳中間關節和實際的末端（搆不到時末端會被拉回來）。
  */
-function twoBone3(J: V3, E: V3, a: number, b: number, pref: V3, zMax = Infinity): { mid: V3; end: V3 } {
+function twoBone3(J: V3, E: V3, a: number, b: number, pref: V3, zMax = Infinity, rom?: (mid: V3, end: V3) => number): { mid: V3; end: V3; bad: number } {
   const v = sub(E, J), d0 = Math.hypot(v[0], v[1], v[2]) || 1e-6;
   const d = Math.max(Math.abs(a - b) + 0.02, Math.min(a + b - 1e-4, d0)), u: V3 = [v[0] / d0, v[1] / d0, v[2] / d0];
   const end: V3 = [J[0] + u[0] * d, J[1] + u[1] * d, J[2] + u[2] * d];
@@ -36,7 +37,7 @@ function twoBone3(J: V3, E: V3, a: number, b: number, pref: V3, zMax = Infinity)
   let e1: V3 = [t[0] - k * u[0], t[1] - k * u[1], t[2] - k * u[2]];
   const l1 = Math.hypot(e1[0], e1[1], e1[2]); e1 = [e1[0] / l1, e1[1] / l1, e1[2] / l1];
   const e2: V3 = [u[1] * e1[2] - u[2] * e1[1], u[2] * e1[0] - u[0] * e1[2], u[0] * e1[1] - u[1] * e1[0]];
-  let best: V3 = c, bs = -Infinity;
+  let best: V3 = c, bs = -Infinity, bad = 0;
   // 16 個等分的位置，再加上剛好碰到界線的位置（剛好不穿牆、剛好不超過 zMax），可行的範圍很窄時才不會漏掉
   const angs: number[] = [];
   for (let i = 0; i < 16; i++) angs.push((i / 16) * Math.PI * 2);
@@ -45,22 +46,67 @@ function twoBone3(J: V3, E: V3, a: number, b: number, pref: V3, zMax = Infinity)
   for (const an of angs) {
     const ca = Math.cos(an), sa = Math.sin(an);
     const n: V3 = [e1[0] * ca + e2[0] * sa, e1[1] * ca + e2[1] * sa, e1[2] * ca + e2[2] * sa], z = c[2] + n[2] * h;
-    const score = n[0] * pref[0] + n[1] * pref[1] + n[2] * pref[2] - 60 * Math.max(0, MIN_Z - z) - 60 * Math.max(0, z - zMax);
-    if (score > bs) { bs = score; best = [c[0] + n[0] * h, c[1] + n[1] * h, z]; }
+    const m: V3 = [c[0] + n[0] * h, c[1] + n[1] * h, z], viol = rom ? rom(m, end) : 0;
+    const score = n[0] * pref[0] + n[1] * pref[1] + n[2] * pref[2] - 600 * Math.max(0, MIN_Z - z) - 60 * Math.max(0, z - zMax) - 40 * viol; // 不穿牆最優先
+    if (score > bs) { bs = score; best = m; bad = viol; }
   }
-  return { mid: best, end };
+  return { mid: best, end, bad };
+}
+
+// ---------- 關節活動度（SPEC 22.3）：全部在身體自己的立體座標裡算——上（骨盆指向頸）、右、前（胸口朝的方向） ----------
+export interface Frame { up: V3; right: V3; front: V3 }
+const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit = (a: V3): V3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const crs = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const RAD = Math.PI / 180;
+/**
+ * 上臂或大腿指向 dir 時，這根骨頭「正面」朝哪。自然垂下時正面朝身體前方；轉到別的方向時，正面跟著用最短的轉法帶過去。
+ * 手肘、膝蓋是只能單向彎的關節，彎的方向要看這個正面：手肘讓前臂往正面收，膝蓋讓小腿往背面收。
+ */
+function frontOf(fr: Frame, dir: V3): V3 {
+  const p: V3 = [-fr.up[0], -fr.up[1], -fr.up[2]], c = dot(p, dir), w = crs(p, dir), wf = crs(w, fr.front), wwf = crs(w, wf), k = 1 / (1 + Math.max(-0.999, c));
+  return [fr.front[0] + wf[0] + wwf[0] * k, fr.front[1] + wf[1] + wwf[1] * k, fr.front[2] + wf[2] + wwf[2] * k];
+}
+/** 手臂超出活動度多少（弧度左右的量）。side：左 −1、右 1 */
+function armRom(fr: Frame, side: number, sh: V3, el: V3, hand: V3): number {
+  const a = unit(sub(el, sh)), w = unit(sub(hand, el)), au = dot(a, fr.up), out = dot(a, fr.right) * side, af = dot(a, fr.front);
+  let v = 0;
+  // 肩：上臂往身後伸的極限——手臂垂著時約 50°，平舉時約 25°，舉過頭時約 15°
+  v += Math.max(0, -af - Math.sin((au > 0 ? 25 - 10 * au : 25 - 25 * au) * RAD));
+  // 肩：上臂往身體另一側收（內收）——要在身體前面才收得過去，不能穿過胸口
+  v += Math.max(0, -out - (0.25 + 0.6 * Math.max(0, af)));
+  // 肘：只能往上臂的正面彎，加上肩關節內外旋各約 90°，所以前臂可以朝正面左右各 100° 以內，不能往上臂的背面折。上臂舉過頭附近時旋轉的餘裕很大，不限
+  if (au < 0.5) { const wp = sub(w, [a[0] * dot(w, a), a[1] * dot(w, a), a[2] * dot(w, a)]), l = Math.hypot(wp[0], wp[1], wp[2]); if (l > 0.2) v += Math.max(0, -dot(wp, unit(frontOf(fr, a))) / l - Math.sin(10 * RAD)) * l; }
+  return v;
+}
+/** 腿超出活動度多少 */
+function legRom(fr: Frame, side: number, hip: V3, kn: V3, foot: V3): number {
+  const t = unit(sub(kn, hip)), w = unit(sub(foot, kn)), tu = dot(t, fr.up), out = dot(t, fr.right) * side, tf = dot(t, fr.front);
+  let v = 0;
+  // 髖：大腿往後伸最多約 20°
+  v += Math.max(0, -tf - Math.sin(20 * RAD));
+  // 髖：大腿抬多高。純往側邊開（寬跨）最多離垂直 65°；往前抬最多 120°；斜前方在兩者之間
+  const ff = Math.max(0, tf) / Math.hypot(tf, out, 1e-6), lim = (65 + 55 * ff * ff) * RAD;
+  v += Math.max(0, Math.acos(Math.max(-1, Math.min(1, -tu))) - lim);
+  // 髖：大腿往另一側收（內收）約 20°，往前抬時可以多一點
+  v += Math.max(0, -out - (0.35 + 0.3 * Math.max(0, tf)));
+  // 膝：只能讓小腿往大腿的背面收，加上髖關節的旋轉，小腿不能跑到大腿正面那一側超過約 17°。大腿抬很高時旋轉的餘裕很大，不限
+  if (tu < 0.5) { const wp = sub(w, [t[0] * dot(w, t), t[1] * dot(w, t), t[2] * dot(w, t)]), l = Math.hypot(wp[0], wp[1], wp[2]); if (l > 0.2) v += Math.max(0, dot(wp, unit(frontOf(fr, t))) / l - 0.3) * l; }
+  return v;
 }
 
 /**
- * 膝蓋：照人體的活動度挑位置。人面向牆，膝蓋只能往身體前面（朝牆）和外側彎，不能跑到髖和腳的連線後面（那是反折），也不能穿牆。
+ * 膝蓋：在符合活動度的範圍裡，挑最接近「往外側、稍微往前」的位置；不能跑到髖和腳的連線後面，也不能穿牆。
  * 倒地仰躺時改成往上屈。
  */
-function knee(hip: V3, foot: V3, side: number, lying: boolean): { mid: V3; end: V3 } {
-  return lying ? twoBone3(hip, foot, THIGH, SHIN, [side * 0.3, 1, 0]) : twoBone3(hip, foot, THIGH, SHIN, [side, 0.25, -0.6], Math.max(hip[2], foot[2]));
+function knee(fr: Frame | null, hip: V3, foot: V3, side: number, lying: boolean): { mid: V3; end: V3; bad: number } {
+  if (!fr) return twoBone3(hip, foot, THIGH, SHIN, lying ? [side * 0.3, 1, 0] : [side, 0.25, -0.6]);
+  return twoBone3(hip, foot, THIGH, SHIN, [side, 0.25, -0.6], Math.max(hip[2], foot[2]), (m, e) => legRom(fr, side, hip, m, e));
 }
-/** 手肘：往外側、往下、稍微往身後（拉的時候手肘本來就是這樣走），不能穿牆 */
-function elbow(sh: V3, hand: V3, side: number): { mid: V3; end: V3 } {
-  return twoBone3(sh, hand, UPPER_ARM, FOREARM, [side * 0.8, -0.7, 0.5]);
+/** 手肘：在符合活動度的範圍裡，挑最接近「往外側、往下、稍微往身後」的位置（拉的時候手肘本來就是這樣走），不能穿牆 */
+function elbow(fr: Frame | null, sh: V3, hand: V3, side: number, lying = false): { mid: V3; end: V3; bad: number } {
+  if (!fr) return twoBone3(sh, hand, UPPER_ARM, FOREARM, lying ? [side, 0.2, 0] : [side * 0.8, -0.7, 0.5]);
+  return twoBone3(sh, hand, UPPER_ARM, FOREARM, [side * 0.8, -0.7, 0.5], Infinity, (m, e) => armRom(fr, side, sh, m, e));
 }
 
 /** 手腳空著時自然垂放的位置 */
@@ -70,33 +116,36 @@ export function restEnd(limb: Limb, pelvis: Vec, bodyZ: number, lean: number, wo
   return [pelvis.x + uy * HIP_HALF * side + side * 0.04, pelvis.y - ux * HIP_HALF * side - 0.8, bodyZ + 0.02];
 }
 
+/** 各段身體佔體重的比例 */
+export const MASS = { head: 0.08, torso: 0.46, upper: 0.027, fore: 0.023, thigh: 0.1, shin: 0.06 };
+
 /**
  * 由骨盆位置（牆面上的 x、y 加上離牆距離 bodyZ）、軀幹左右傾斜角、四肢末端的位置，算出整副骨架。
- * fall：掉落和倒地時用。lie 是倒下的進度（0 站著 → 1 仰躺），dir 是往哪邊倒；這時軀幹是直的，躺下後肩膀和髖轉成平貼地面，膝蓋往上屈。
+ * fall：掉落和倒地時用，直接給軀幹朝哪（up，骨盆指向頸）和身體的右邊朝哪（right）；lying 是已經躺下（膝蓋往上屈、手肘貼地）。
  */
-export function buildSkeleton(pelvis: Vec, bodyZ: number, lean: number, ends: Record<Limb, V3>, fall?: { lie: number; dir: number }): Skeleton {
-  const ux = Math.sin(lean), uy = Math.cos(lean), lying = !!fall && fall.lie > 0.5;
-  let rx = uy, ry = -ux, rz = 0; // 往右的方向
-  if (fall && fall.lie > 0) { rx *= 1 - fall.lie; ry *= 1 - fall.lie; rz = -fall.dir * fall.lie; const n = Math.hypot(rx, ry, rz) || 1; rx /= n; ry /= n; rz /= n; }
-  const sz = fall ? bodyZ : shoulderZ(bodyZ);
-  const P: V3 = [pelvis.x, pelvis.y, bodyZ], neck: V3 = [pelvis.x + ux * TORSO, pelvis.y + uy * TORSO, sz];
-  const head: V3 = [neck[0] + ux * (HEAD_R + 0.06), neck[1] + uy * (HEAD_R + 0.06), sz];
-  const sh = (s: number): V3 => [neck[0] + rx * SHOULDER_HALF * s, neck[1] + ry * SHOULDER_HALF * s, sz + rz * SHOULDER_HALF * s];
-  const hp = (s: number): V3 => [P[0] + rx * HIP_HALF * s, P[1] + ry * HIP_HALF * s, bodyZ + rz * HIP_HALF * s];
+export function buildSkeleton(pelvis: Vec, bodyZ: number, lean: number, ends: Record<Limb, V3>, fall?: { up: V3; right: V3; lying: boolean }): Skeleton {
+  const lying = !!fall && fall.lying;
+  const up: V3 = fall ? fall.up : [Math.sin(lean), Math.cos(lean), 0], rt: V3 = fall ? fall.right : [Math.cos(lean), -Math.sin(lean), 0];
+  const P: V3 = [pelvis.x, pelvis.y, bodyZ];
+  const neck: V3 = fall ? [P[0] + up[0] * TORSO, P[1] + up[1] * TORSO, P[2] + up[2] * TORSO] : [P[0] + up[0] * TORSO, P[1] + up[1] * TORSO, shoulderZ(bodyZ)];
+  const head: V3 = [neck[0] + up[0] * (HEAD_R + 0.06), neck[1] + up[1] * (HEAD_R + 0.06), neck[2] + up[2] * (HEAD_R + 0.06)];
+  const sh = (s: number): V3 => [neck[0] + rt[0] * SHOULDER_HALF * s, neck[1] + rt[1] * SHOULDER_HALF * s, neck[2] + rt[2] * SHOULDER_HALF * s];
+  const hp = (s: number): V3 => [P[0] + rt[0] * HIP_HALF * s, P[1] + rt[1] * HIP_HALF * s, P[2] + rt[2] * HIP_HALF * s];
   const shoulder = { l: sh(-1), r: sh(1) }, hip = { l: hp(-1), r: hp(1) };
-  const el = elbow(shoulder.l, ends.lh, -1), er = elbow(shoulder.r, ends.rh, 1);
-  const kl = knee(hip.l, ends.lf, -1, lying), kr = knee(hip.r, ends.rf, 1, lying);
+  const fr: Frame | null = fall ? null : { up: unit(sub(neck, P)), right: rt, front: unit(crs(unit(sub(neck, P)), rt)) }; // 掉落、倒地的姿勢是擺好的，不套活動度
+  const el = elbow(fr, shoulder.l, ends.lh, -1, lying), er = elbow(fr, shoulder.r, ends.rh, 1, lying);
+  const kl = knee(fr, hip.l, ends.lf, -1, lying), kr = knee(fr, hip.r, ends.rf, 1, lying);
   const sk: Skeleton = {
     pelvis: P, neck, head, shoulder, hip,
     elbow: { l: el.mid, r: er.mid }, knee: { l: kl.mid, r: kr.mid },
     hand: { l: el.end, r: er.end }, foot: { l: kl.end, r: kr.end },
-    com: [0, 0, 0],
+    com: [0, 0, 0], bad: { lh: el.bad, rh: er.bad, lf: kl.bad, rf: kr.bad },
   };
   // 重心：各段的重量比例（頭 8%、軀幹 46%、上臂 2.7%×2、前臂和手 2.3%×2、大腿 10%×2、小腿和腳 6%×2）
   const parts: [V3, number][] = [
-    [head, 0.08], [mid(P, neck, 0.45), 0.46],
-    [mid(shoulder.l, sk.elbow.l), 0.027], [mid(shoulder.r, sk.elbow.r), 0.027], [mid(sk.elbow.l, sk.hand.l), 0.023], [mid(sk.elbow.r, sk.hand.r), 0.023],
-    [mid(hip.l, sk.knee.l), 0.1], [mid(hip.r, sk.knee.r), 0.1], [mid(sk.knee.l, sk.foot.l), 0.06], [mid(sk.knee.r, sk.foot.r), 0.06],
+    [head, MASS.head], [mid(P, neck, 0.45), MASS.torso],
+    [mid(shoulder.l, sk.elbow.l), MASS.upper], [mid(shoulder.r, sk.elbow.r), MASS.upper], [mid(sk.elbow.l, sk.hand.l), MASS.fore], [mid(sk.elbow.r, sk.hand.r), MASS.fore],
+    [mid(hip.l, sk.knee.l), MASS.thigh], [mid(hip.r, sk.knee.r), MASS.thigh], [mid(sk.knee.l, sk.foot.l), MASS.shin], [mid(sk.knee.r, sk.foot.r), MASS.shin],
   ];
   let w = 0;
   for (const [p, m] of parts) { sk.com[0] += p[0] * m; sk.com[1] += p[1] * m; sk.com[2] += p[2] * m; w += m; }

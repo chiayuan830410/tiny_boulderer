@@ -303,6 +303,16 @@ export class Renderer {
       this.rect(g, 2, 2, 21, 23, '#1b1f2a'); this.rect(g, 3, 21, 19, 2, C.mat);
       for (let i = 0; i < 17; i++) this.rect(g, Math.round(9 + lean * i), 20 - i, 2, 1, C.wall);
       this.rect(g, Math.round(13 + lean * 8), 11, 2, 2, C.hair); this.rect(g, Math.round(13 + lean * 6), 13, 2, 5, C.shirt);
+      // 肌群小人圖（SPEC 24.5）：每一塊的顏色從皮膚色到紅色表示疲勞。從背後看，所以左手在左邊
+      const m = s.mus, mx = Math.max, col = (v: number): string => this.pumpColor(v);
+      this.rect(g, 2, 27, 21, 31, '#1b1f2a');
+      this.rect(g, 11, 29, 3, 3, C.hair);
+      this.rect(g, 7, 33, 4, 2, col(mx(m.latL, m.deltL))); this.rect(g, 14, 33, 4, 2, col(mx(m.latR, m.deltR))); // 肩、背
+      this.rect(g, 10, 33, 5, 10, col(m.core));                                                                 // 軀幹
+      this.rect(g, 5, 34, 2, 6, col(mx(m.biL, m.triL))); this.rect(g, 18, 34, 2, 6, col(mx(m.biR, m.triR)));     // 上臂
+      this.rect(g, 4, 41, 2, 6, col(s.pump.lh)); this.rect(g, 19, 41, 2, 6, col(s.pump.rh));                     // 前臂
+      this.rect(g, 9, 44, 3, 6, col(mx(m.quadL, m.hamL))); this.rect(g, 13, 44, 3, 6, col(mx(m.quadR, m.hamR))); // 大腿
+      this.rect(g, 9, 51, 2, 5, col(m.calfL)); this.rect(g, 14, 51, 2, 5, col(m.calfR));                         // 小腿
     }
   }
 }

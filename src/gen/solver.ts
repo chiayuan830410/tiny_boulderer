@@ -1,7 +1,7 @@
 // 求解器（SPEC 15.2、15.3）：找出爬得完的走法，模擬爬一遍，估難度
 import { Limb, Wall } from '../core/types.js';
 import { autoPelvis, autoTarget } from '../core/body.js';
-import { HOLD_REACH, State, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from '../core/sim.js';
+import { HOLD_REACH, State, peakFatigue, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from '../core/sim.js';
 
 const L: Limb[] = ['lh', 'rh', 'lf', 'rf'];
 export type Move = [Limb, number]; // [肢體, 岩點 id]
@@ -20,7 +20,7 @@ export const poseOk = (s: State, ids: number[]): boolean => poseEval(s, ids).ok;
  * 搜尋從起攀到 Top 的走法。每個四點姿勢都要搆得到、而且撐得住。
  * 不是找最少動作，而是找「省力」的走法：姿勢越費力、一次移動越遠、重心一次升越多，成本越高（接近人會選的爬法）。
  */
-export function findPath(w: Wall, limit = 500): Path | null {
+export function findPath(w: Wall, limit = 800): Path | null {
   const s = newState(w);
   const sh = w.holds.filter(h => h.start && h.type !== 'foot').map(h => h.id), sf = w.holds.filter(h => h.start && h.type === 'foot').map(h => h.id);
   const top = w.holds.find(h => h.top);
@@ -48,7 +48,7 @@ export function findPath(w: Wall, limit = 500): Path | null {
       return { start: [['lh', sh[0]], ['rh', sh[1]], ['lf', sf[0]], ['rf', sf[1]]], moves, popped };
     }
     // 到這個姿勢的成本：姿勢本身的費力程度 + 重心這一步升了多少
-    const here = g + 4 * ev.cost + 1.5 * Math.max(0, ev.y - py) ** 2;
+    const here = g + 1.5 * ev.cost + 1.5 * Math.max(0, ev.y - py) ** 2;
     for (let i = 0; i < 4; i++) for (const id of i < 2 ? handHolds : all) {
       if (id === st[i]) continue;
       const n = st.slice(); n[i] = id;
@@ -68,7 +68,8 @@ export interface Trial { topped: boolean; peak: number; time: number; stamina: n
 /** 照走法用固定步調實際爬一遍：每步停 pause 秒、出手花 0.3 秒 */
 export function simulate(w: Wall, path: Path, pause = 2, watch?: (s: State) => void): Trial {
   const s = newState(w), dt = 1 / 30;
-  const run = (sec: number): void => { for (let i = 0; i < sec / dt && s.phase === 'climb'; i++) { step(s, dt); if (watch) watch(s); } };
+  let peak = 0;
+  const run = (sec: number): void => { for (let i = 0; i < sec / dt && s.phase === 'climb'; i++) { step(s, dt); peak = Math.max(peak, peakFatigue(s)); if (watch) watch(s); } };
   const mv = ([l, id]: Move): boolean => {
     const h = w.holds[id];
     if (!beginDrag(s, l, h)) return false;
@@ -77,14 +78,12 @@ export function simulate(w: Wall, path: Path, pause = 2, watch?: (s: State) => v
     s.drag.target = { x: h.x, y: h.y }; endDrag(s);
     return true;
   };
-  let peak = 0, ok = path.start.every(mv);
+  let ok = path.start.every(mv);
   for (const m of path.moves) {
     if (!ok) break;
     run(pause);
         if (s.phase !== 'climb' || !mv(m)) { ok = false; break; }
-    peak = Math.max(peak, s.pump.lh, s.pump.rh);
   }
   if (ok) run(4);
-  peak = Math.max(peak, s.pump.lh, s.pump.rh);
   return { topped: s.phase === 'top', peak, time: s.time, stamina: s.stamina, reason: s.fallReason };
 }

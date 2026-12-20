@@ -2,7 +2,7 @@
 import { LIMBS, Limb, Vec } from './core/types.js';
 import { dist } from './core/body.js';
 import { ANGLES } from './core/wall.js';
-import { CROUCH_T, SNAP, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step } from './core/sim.js';
+import { CROUCH_T, SNAP, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step, armFatigue } from './core/sim.js';
 import { LEVELS } from './gen/levels.js';
 import { searchRoute } from './gen/grade.js';
 import { GROUND_M, PPM, Renderer, View } from './render/draw.js';
@@ -291,7 +291,7 @@ function bar(id: string, v: number, danger: boolean): void {
   el.style.background = bad > 80 ? '#ff4b4b' : bad > 55 ? '#ffb020' : '#4fe08a';
 }
 function hud(): void {
-  bar('pumpL', s.pump.lh, true); bar('pumpR', s.pump.rh, true); bar('stam', s.stamina, false);
+  bar('pumpL', armFatigue(s, 'l'), true); bar('pumpR', armFatigue(s, 'r'), true); // 該側手臂最累的肌群（SPEC 24.5） bar('stam', s.stamina, false);
   $('time').textContent = fmt(s.time);
   $('tries').textContent = `第 ${Math.max(1, s.attempts + (s.phase === 'pre' ? 1 : 0))} 次`;
   $('btnMode').textContent = s.mode === 'auto' ? '重心：自動' : '重心：手動';

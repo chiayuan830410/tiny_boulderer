@@ -1,5 +1,5 @@
-import { Rng } from "./rng.js?v=42da64d9be";
-const GEN_VERSION = 2;
+import { Rng } from "./rng.js?v=1bfc380f50";
+const GEN_VERSION = 3;
 const WALL_W = 4, WALL_H = 4.5;
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));

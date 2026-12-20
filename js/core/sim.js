@@ -1,13 +1,16 @@
-import { LIMBS, isHand } from "./types.js?v=42da64d9be";
-import { ARM, BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=42da64d9be";
-import { HOLD_Z, solveStatics } from "./statics.js?v=42da64d9be";
-import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=42da64d9be";
+import { LIMBS, isHand } from "./types.js?v=1bfc380f50";
+import { BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=1bfc380f50";
+import { HOLD_Z, solveStatics } from "./statics.js?v=1bfc380f50";
+import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=1bfc380f50";
+import { FATIGUE_K, MUSCLES, MUSCLE_NAME, muscleLoads, worstMuscle } from "./muscles.js?v=1bfc380f50";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;
 const PUMP_K = 28;
 const strainOf = (e) => Math.pow(Math.max(0, e - 0.08), 1.4);
 const PUMP_RECOVER = 1;
+const MUS_K = 9, MUS_RECOVER = 0.4;
+const muscleStrain = (e) => Math.pow(Math.max(0, Math.min(1.5, e) - 0.1), 1.6);
 const SHAKE_RECOVER = 7;
 const DRAG_RECOVER = 2;
 const STAMINA_PER_SEC = 0.4;
@@ -28,6 +31,8 @@ function newState(wall, mode = "auto", attempts = 0) {
     goalZ: 0.35,
     drag: null,
     pump: { lh: 0, rh: 0 },
+    mus: Object.fromEntries(MUSCLES.map((m) => [m, 0])),
+    weak: {},
     stamina: 100,
     time: 0,
     topTimer: 0,
@@ -78,8 +83,8 @@ function allowed(s, limb, h) {
   if (s.phase === "pre" && !isHand(limb) && !handOnHold(s)) return false;
   return true;
 }
-function endZ(s, limb) {
-  if (s.drag && s.drag.limb === limb) return HOLD_Z;
+function endZ(s, limb, extra) {
+  if (limb === extra || s.drag && s.drag.limb === limb) return HOLD_Z;
   const k = s.contacts[limb].kind;
   return k === "hold" ? HOLD_Z : k === "wall" ? 0 : null;
 }
@@ -91,13 +96,17 @@ function reachAt(s, bodyZ, extra) {
   }
   return r;
 }
+const ROM_TOL = 0.08;
 const REACH_Z = BODY_Z_MIN + 0.03;
 const HOLD_REACH = Object.fromEntries(LIMBS.map((l) => [l, planarReach(l, isHand(l) ? shoulderZ(REACH_Z) : REACH_Z, HOLD_Z)]));
 function canReach(s, limb, target) {
   const pts = attached(s), r = reachAt(s, REACH_Z, limb);
   delete pts[limb];
-  if (s.mode === "manual") return reachFrom(s.pelvis, pts, limb, target, r);
-  return autoPelvis({ ...pts, [limb]: target }, r).err < 0.015;
+  const kin = { ...pts, [limb]: target };
+  if (s.mode === "manual") return reachFrom(s.pelvis, pts, limb, target, r) && skeletonAt(s, s.pelvis, s.bodyZ, kin, 0, limb).bad[limb] < ROM_TOL;
+  const ap = autoPelvis(kin, r);
+  if (ap.err >= 0.015) return false;
+  return [REACH_Z, 0.32, 0.5].some((z) => skeletonAt(s, project(ap.p, kin, reachAt(s, z, limb)).p, z, kin, 0, limb).bad[limb] < ROM_TOL);
 }
 function reachableHolds(s, limb) {
   return s.wall.holds.filter((h) => allowed(s, limb, h) && canReach(s, limb, { x: h.x + limbSide(limb) * 0.03, y: h.y }));
@@ -180,7 +189,7 @@ function moveBody(s, p) {
 function setMode(s, m) {
   s.mode = m;
 }
-function endsOf(s, pelvis, bodyZ, lean, kin, t = 0) {
+function endsOf(s, pelvis, bodyZ, lean, kin, t = 0, extra) {
   const out = {};
   for (const l of LIMBS) {
     const p = kin[l];
@@ -188,7 +197,7 @@ function endsOf(s, pelvis, bodyZ, lean, kin, t = 0) {
       out[l] = restEnd(l, pelvis, bodyZ, lean, s.phase === "climb" && isHand(l) ? Math.sin(t * 22) * 0.035 : 0);
       continue;
     }
-    const ez = endZ(s, l);
+    const ez = endZ(s, l, extra);
     out[l] = ez === null ? groundEnd(s, p.x, bodyZ) : [p.x, p.y, ez];
   }
   return out;
@@ -197,16 +206,17 @@ function groundEnd(s, x, d) {
   const a = s.wall.angle * Math.PI / 180;
   return [x, d * Math.sin(a), d * Math.cos(a)];
 }
-function skeletonAt(s, pelvis, bodyZ, kin, t = 0) {
+function skeletonAt(s, pelvis, bodyZ, kin, t = 0, extra) {
   const lean = leanOf(pelvis, kin);
-  return buildSkeleton(pelvis, bodyZ, lean, endsOf(s, pelvis, bodyZ, lean, kin, t));
+  return buildSkeleton(pelvis, bodyZ, lean, endsOf(s, pelvis, bodyZ, lean, kin, t, extra));
 }
 function supportsOf(s, sk, pts) {
   const out = [];
   for (const l of LIMBS) {
     const p = pts[l], c = s.contacts[l];
     if (!p) continue;
-    const legExt = l === "lf" ? dist3(sk.hip.l, sk.foot.l) / LEG : l === "rf" ? dist3(sk.hip.r, sk.foot.r) / LEG : 1;
+    let legExt = l === "lf" ? dist3(sk.hip.l, sk.foot.l) / LEG : l === "rf" ? dist3(sk.hip.r, sk.foot.r) / LEG : 1;
+    if (l === "lf" && s.weak.quadL || l === "rf" && s.weak.quadR) legExt = Math.min(legExt, 0.3);
     if (c.kind === "hold") {
       const h = holdOf(s, c.id);
       out.push(isHand(l) ? { limb: l, x: p.x, y: p.y, kind: "hand", type: h.type, dir: h.dir } : { limb: l, x: p.x, y: p.y, kind: "foot", legExt });
@@ -214,26 +224,38 @@ function supportsOf(s, sk, pts) {
   }
   return out;
 }
-function staticsAt(s, pelvis, bodyZ, pts, kin = pts) {
+function staticsAt(s, pelvis, bodyZ, pts, kin = pts, lenient = false) {
   const sk = skeletonAt(s, pelvis, bodyZ, kin);
-  return { st: solveStatics(supportsOf(s, sk, pts), sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22), sk };
+  const st = solveStatics(supportsOf(s, sk, pts), sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22);
+  const mus = muscleLoads(sk, st.force, s.wall.angle), w = worstMuscle(mus, s.weak);
+  st.mus = mus;
+  const rom = Math.max(...LIMBS.map((l) => pts[l] ? sk.bad[l] : 0));
+  if (rom > (lenient ? ROM_TOL * 2 : ROM_TOL)) {
+    st.ok = false;
+    st.overload = Math.max(st.overload, rom);
+    st.weakest = "joint";
+  }
+  if (st.ok && w.over > (lenient ? 0.12 : 0.02)) {
+    st.ok = false;
+    st.overload = Math.max(st.overload, w.over);
+    st.weakest = w.muscle ?? void 0;
+  }
+  return { st, sk };
 }
-function bendOf(sk, limb) {
-  const ext = Math.min(1, (limb === "lh" ? dist3(sk.shoulder.l, sk.hand.l) : dist3(sk.shoulder.r, sk.hand.r)) / ARM);
-  return 1 + 1.8 * Math.max(0, 0.92 - ext);
-}
-function costAt(sk, st) {
+function costAt(st) {
   if (!st.ok) return 50 + st.residual * 100 + st.overload * 100;
   let c = 0;
   for (const l of LIMBS) {
     const e = st.effort[l];
     if (e === void 0) continue;
-    c += isHand(l) ? strainOf(e) * bendOf(sk, l) + 0.05 * e : 0.3 * e * e;
+    c += isHand(l) ? strainOf(e) + 0.05 * e : 0.3 * e * e;
   }
+  const mus = st.mus;
+  if (mus) for (const m of MUSCLES) c += MUS_K / PUMP_K * FATIGUE_K[m] * muscleStrain(mus[m]);
   return c;
 }
-const Z_FINE = [0.18, 0.32, 0.5], Z_COARSE = [0.2, 0.45];
-const XY_FINE = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0.12, 0.12], [-0.12, 0.12], [0.12, -0.12], [-0.12, -0.12], [0.24, 0], [-0.24, 0], [0, 0.24], [0, -0.24]];
+const Z_FINE = [0.2, 0.32, 0.45], Z_COARSE = [0.2, 0.45];
+const XY_FINE = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0.12, 0.12], [-0.12, 0.12], [0.12, -0.12], [-0.12, -0.12], [0.24, 0], [-0.24, 0], [0, 0.24], [0, -0.24], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
 const XY_COARSE = [[0, 0], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
 function bestPelvis(s, pts, kin, prev, coarse = false, onlyAt = false) {
   const base = autoTarget(kin);
@@ -241,8 +263,8 @@ function bestPelvis(s, pts, kin, prev, coarse = false, onlyAt = false) {
   const tryAt = (q, z2) => {
     const pr = project(q, kin, reachAt(s, z2));
     if (pr.err > 0.015) return;
-    const { st: st2, sk: sk2 } = staticsAt(s, pr.p, z2, pts, kin);
-    const raw = costAt(sk2, st2), c = raw + 0.15 * dist(pr.p, prev) + 0.05 * Math.abs(z2 - s.bodyZ);
+    const { st: st2 } = staticsAt(s, pr.p, z2, pts, kin);
+    const raw = costAt(st2), c = raw + 0.15 * dist(pr.p, prev) + 0.05 * Math.abs(z2 - s.bodyZ);
     if (c < bestCost) {
       bestCost = c;
       best = { p: pr.p, z: z2, st: st2, cost: raw };
@@ -252,9 +274,13 @@ function bestPelvis(s, pts, kin, prev, coarse = false, onlyAt = false) {
     tryAt(prev, z2);
     if (!onlyAt) for (const [dx, dy] of coarse ? XY_COARSE : XY_FINE) tryAt({ x: base.x + dx, y: base.y + dy }, z2);
   }
+  if (best && !coarse && !onlyAt) for (const d of [0.05, 0.025]) {
+    const c = best;
+    for (const [dx, dy] of [[d, 0], [-d, 0], [0, d], [0, -d]]) tryAt({ x: c.p.x + dx, y: c.p.y + dy }, c.z);
+  }
   if (best) return best;
-  const z = REACH_Z, p = project(onlyAt ? prev : base, kin, reachAt(s, z)).p, { st, sk } = staticsAt(s, p, z, pts, kin);
-  return { p, z, st, cost: costAt(sk, st) };
+  const z = REACH_Z, p = project(onlyAt ? prev : base, kin, reachAt(s, z)).p, { st } = staticsAt(s, p, z, pts, kin);
+  return { p, z, st, cost: costAt(st) };
 }
 const GRAVITY = 9.8;
 const LAND_Y = 0.78;
@@ -274,7 +300,6 @@ function fall(s, reason) {
   const a = s.wall.angle * Math.PI / 180;
   s.fallD = s.pelvis.y * Math.sin(a) + s.bodyZ * Math.cos(a);
   s.pelvis = { x: s.pelvis.x, y: Math.max(LAND_Y, s.pelvis.y * Math.cos(a) - s.bodyZ * Math.sin(a)) };
-  s.fallDir = s.pelvis.x < s.wall.width / 2 ? 1 : -1;
 }
 function bail(s) {
   if (s.phase === "climb") fall(s, "\u653E\u624B\u8DF3\u4E0B\u4F86");
@@ -298,40 +323,40 @@ function stepFall(s, dt) {
   }
   s.landT += dt;
   const k = lieK(s), crouch = LAND_Y + (CROUCH_Y - LAND_Y) * Math.min(1, s.landT / CROUCH_T);
-  s.pelvis = { x: s.landX + s.fallDir * 0.3 * k, y: crouch * (1 - k) + LIE_Y * k };
+  s.pelvis = { x: s.landX, y: crouch * (1 - k) + LIE_Y * k };
   if (s.landT >= CROUCH_T + TOPPLE_T + RESULT_DELAY) s.phase = "fall";
 }
 function tiltOf(s) {
   if (s.phase !== "falling" && s.phase !== "fall") return void 0;
-  return s.landT < 0 ? Math.sin(s.fallT * 9) * 0.18 : s.fallDir * lieK(s) * (Math.PI / 2);
+  return s.landT < 0 ? 0 : lieK(s) * (Math.PI / 2);
 }
 function worldToWall(angle, p) {
   const a = angle * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
   return [p[0], p[1] * c + p[2] * sn, p[2] * c - p[1] * sn];
 }
 function fallPose(s, t) {
-  const tilt = tiltOf(s) ?? 0, k = lieK(s), dir = s.fallDir, air = s.landT < 0;
-  const D = Math.max(s.fallD + 0.3, 0.6) + (s.fallD - Math.max(s.fallD + 0.3, 0.6)) * Math.max(0, 1 - s.fallT / 0.4);
-  const px = s.pelvis.x, py = s.pelvis.y, nx = px + Math.sin(tilt) * 0.5, ny = py + Math.cos(tilt) * 0.5;
+  const phi = tiltOf(s) ?? 0, k = lieK(s), air = s.landT < 0;
+  const far = Math.max(s.fallD + 0.3, 0.6), D0 = far + (s.fallD - far) * Math.max(0, 1 - s.fallT / 0.4);
+  const D = D0 + 0.4 * k;
+  const px = s.pelvis.x, py = s.pelvis.y, up = [air ? Math.sin(s.fallT * 9) * 0.1 : 0, Math.cos(phi), Math.sin(phi)];
+  const neck = [px + up[0] * 0.5, py + up[1] * 0.5, D + up[2] * 0.5];
   const mix = (a, b) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
   const ends = {};
   for (const l of LIMBS) {
     const sd = limbSide(l);
     if (!isHand(l)) {
-      const stand = air ? [px + sd * 0.2, Math.max(0, py - 0.74), D - 0.08] : [s.landX + sd * 0.24, 0, D - 0.05];
-      const bent = l === (dir > 0 ? "lf" : "rf");
-      ends[l] = mix(stand, [px - dir * (bent ? 0.5 : 0.84), 0.03, D + sd * dir * 0.12]);
+      const stand = air ? [px + sd * 0.14, Math.max(0, py - 0.74), D - 0.08] : [s.landX + sd * 0.16, 0, D0 - 0.05];
+      ends[l] = mix(stand, [s.landX + sd * 0.18, 0.03, D0 - 0.05]);
     } else {
-      const up = air ? 1 : Math.max(0, 1 - s.landT * 5), wob = air ? Math.sin(t * 26 + sd) * 0.06 : 0;
-      const stand = [nx + sd * (0.4 + 0.1 * up) + wob, ny + 0.45 * up - 0.5 * (1 - up), D - 0.12];
-      const over = l === (dir > 0 ? "rh" : "lh");
-      ends[l] = mix(stand, over ? [nx + dir * 0.55, 0.04, D - sd * dir * 0.25] : [nx - dir * 0.3, 0.2, D]);
+      const upK = air ? 1 : Math.max(0, 1 - s.landT * 5), wob = air ? Math.sin(t * 26 + sd) * 0.06 : 0;
+      const stand = [neck[0] + sd * (0.4 + 0.1 * upK) + wob, neck[1] + 0.45 * upK - 0.5 * (1 - upK), D - 0.12];
+      ends[l] = mix(stand, [px + sd * 0.55, 0.04, D + 0.3]);
     }
   }
-  const w = buildSkeleton({ x: px, y: py }, D, tilt, ends, { lie: k, dir });
+  const w = buildSkeleton({ x: px, y: py }, D, 0, ends, { up, right: [1, 0, 0], lying: k > 0.5 });
   const conv = (p) => worldToWall(s.wall.angle, [p[0], air ? p[1] : Math.max(0.02, p[1]), p[2]]);
   const pair = (q) => ({ l: conv(q.l), r: conv(q.r) });
-  return { pelvis: conv(w.pelvis), neck: conv(w.neck), head: conv(w.head), shoulder: pair(w.shoulder), hip: pair(w.hip), elbow: pair(w.elbow), knee: pair(w.knee), hand: pair(w.hand), foot: pair(w.foot), com: conv(w.com) };
+  return { pelvis: conv(w.pelvis), neck: conv(w.neck), head: conv(w.head), shoulder: pair(w.shoulder), hip: pair(w.hip), elbow: pair(w.elbow), knee: pair(w.knee), hand: pair(w.hand), foot: pair(w.foot), com: conv(w.com), bad: w.bad };
 }
 function poseOf(s, t = 0) {
   if (s.phase === "falling" || s.phase === "fall") return fallPose(s, t);
@@ -392,7 +417,7 @@ function step(s, dt) {
   }
   const stKey = sig + `|${Math.round(s.pelvis.x * 200)},${Math.round(s.pelvis.y * 200)},${Math.round(s.bodyZ * 200)}`;
   if (stKey !== s.stKey || !s.st || !s.sk) {
-    const r = staticsAt(s, s.pelvis, s.bodyZ, pts);
+    const r = staticsAt(s, s.pelvis, s.bodyZ, pts, pts, true);
     s.st = r.st;
     s.sk = r.sk;
     s.stKey = stKey;
@@ -412,11 +437,21 @@ function step(s, dt) {
     else if (c.kind === "free") rate = -SHAKE_RECOVER;
     else {
       const e = Math.min(1.5, st.effort[l] ?? 0);
-      rate = PUMP_K * strainOf(e) * bendOf(sk, l) * fatigue - recover;
+      rate = PUMP_K * strainOf(e) * fatigue - recover;
       s.pump[l] += RISE_PUMP * rise * e;
     }
     s.pump[l] = Math.max(0, Math.min(100, s.pump[l] + rate * dt));
     if (s.pump[l] >= 100 && c.kind === "hold" && !(s.drag && s.drag.limb === l)) s.contacts[l] = { kind: "free" };
+  }
+  const mus = st.mus;
+  if (mus) for (const m of MUSCLES) {
+    const side = m.endsWith("L") ? "lh" : "rh", arm = /^(bi|tri|lat|delt)/.test(m), c = s.contacts[side];
+    let rate = MUS_K * FATIGUE_K[m] * muscleStrain(mus[m]) * fatigue - MUS_RECOVER * (0.4 + 0.6 * (s.stamina / 100));
+    if (arm && s.drag && s.drag.limb === side) rate = -DRAG_RECOVER;
+    else if (arm && c.kind === "free") rate = -SHAKE_RECOVER;
+    s.mus[m] = Math.max(0, Math.min(100, s.mus[m] + rate * dt));
+    if (s.mus[m] >= 100) s.weak[m] = true;
+    else if (s.mus[m] < 80) s.weak[m] = false;
   }
   if (s.stamina <= 0) return fall(s, "\u9AD4\u529B\u8017\u76E1");
   s.unstable = st.ok || approaching ? 0 : s.unstable + dt;
@@ -428,7 +463,7 @@ function step(s, dt) {
       s.slipT = 0;
     } else {
       const noHands = ["lh", "rh"].every((l) => st.effort[l] === void 0 || s.contacts[l].kind !== "hold");
-      return fall(s, noHands ? "\u96D9\u624B\u90FD\u6C92\u6293\u8457" : s.pump.lh >= 100 || s.pump.rh >= 100 ? "\u524D\u81C2 pump \u7206\u4E86\uFF0C\u812B\u624B" : st.overload > 0.02 && st.residual < 0.05 ? "\u6490\u4E0D\u4F4F\u9AD4\u91CD" : "\u5931\u53BB\u5E73\u8861\uFF0C\u88AB\u7529\u4E0B\u4F86");
+      return fall(s, noHands ? "\u96D9\u624B\u90FD\u6C92\u6293\u8457" : s.pump.lh >= 100 || s.pump.rh >= 100 ? "\u524D\u81C2 pump \u7206\u4E86\uFF0C\u812B\u624B" : st.weakest === "joint" ? "\u59FF\u52E2\u8D85\u51FA\u95DC\u7BC0\u6D3B\u52D5\u5EA6" : st.weakest ? `${MUSCLE_NAME[st.weakest]}${s.weak[st.weakest] ? "\u6C92\u529B\u4E86" : "\u6490\u4E0D\u4F4F"}` : st.overload > 0.02 && st.residual < 0.05 ? "\u6490\u4E0D\u4F4F\u9AD4\u91CD" : "\u5931\u53BB\u5E73\u8861\uFF0C\u88AB\u7529\u4E0B\u4F86");
     }
   }
   const onTop = ["lh", "rh"].every((l) => {
@@ -438,15 +473,22 @@ function step(s, dt) {
   s.topTimer = onTop ? s.topTimer + dt : 0;
   if (s.topTimer >= TOP_HOLD_SECONDS) s.phase = "top";
 }
+function armFatigue(s, side) {
+  const S = side === "l" ? "L" : "R";
+  return Math.max(s.pump[side === "l" ? "lh" : "rh"], s.mus[`bi${S}`], s.mus[`tri${S}`], s.mus[`lat${S}`], s.mus[`delt${S}`]);
+}
+const peakFatigue = (s) => Math.max(s.pump.lh, s.pump.rh, ...MUSCLES.map((m) => s.mus[m]));
 export {
   CROUCH_T,
   GRACE,
   HOLD_REACH,
   RESULT_DELAY,
+  ROM_TOL,
   SHAKE_R,
   SNAP,
   TOPPLE_T,
   TOP_HOLD_SECONDS,
+  armFatigue,
   attached,
   bail,
   beginDrag,
@@ -460,8 +502,10 @@ export {
   handOnHold,
   lieK,
   moveBody,
+  muscleStrain,
   nearestHold,
   newState,
+  peakFatigue,
   poseOf,
   reachAt,
   reachableHolds,

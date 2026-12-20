@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { testWall, ANGLES } from '../js/core/wall.js';
-import { newState, beginDrag, endDrag, step, canPick, tiltOf, poseOf, GRACE } from '../js/core/sim.js';
+import { newState, beginDrag, endDrag, step, canPick, canReach, tiltOf, poseOf, GRACE } from '../js/core/sim.js';
 import { solveStatics as solveAt } from '../js/core/statics.js';
 import { jointAngles, dist3, UPPER_ARM, FOREARM, THIGH, SHIN } from '../js/core/skeleton.js';
 // 靜力平衡的基本檢查：重心離牆的距離試幾個（身體可以貼近或坐出去），取最省力的
@@ -293,4 +293,52 @@ test('受力用的重心來自骨架：把一隻腳伸出去，重心跟著往�
   assert.ok(s.contacts.rf.kind === 'wall', '右腳貼在牆上');
   assert.ok(s.sk && Math.abs(s.sk.com[2] - s.st.zc) < 1e-9, '靜力平衡用的重心離牆距離就是骨架算的');
   assert.ok(off() > c0 + 0.01, `重心相對骨盆往右移（${c0.toFixed(3)} → ${off().toFixed(3)}）`);
+});
+
+// ---------- 肌群（SPEC 第 24 節）與往後躺（SPEC 13.5） ----------
+import { muscleLoads } from '../js/core/muscles.js';
+import { buildSkeleton } from '../js/core/skeleton.js';
+test('肌群：手臂打直掛著幾乎不用二頭肌；彎著手臂掛，二頭肌出力很高', () => {
+  const hang = (pelvisY) => { // 垂直牆，雙手抓 y=2.0 的點，腳懸空，身體在手的正下方
+    const ends = { lh: [1.82, 2.0, 0.05], rh: [2.18, 2.0, 0.05], lf: [1.9, pelvisY - 0.8, 0.2], rf: [2.1, pelvisY - 0.8, 0.2] };
+    const sk = buildSkeleton({ x: 2, y: pelvisY }, 0.2, 0, ends);
+    return muscleLoads(sk, { lh: [0, 0.5, 0], rh: [0, 0.5, 0] }, 0);
+  };
+  const straight = hang(0.845), bent = hang(1.25);
+  assert.ok(straight.biL < 0.25 && straight.biR < 0.25, `直臂二頭 ${straight.biL.toFixed(2)}`);
+  assert.ok(bent.biL > 0.5 && bent.biL > straight.biL * 2.5, `彎臂二頭 ${bent.biL.toFixed(2)}`);
+});
+test('肌群：自動重心挑的位置二頭肌很輕鬆；手動把身體拉高、彎著手臂撐，手臂的肌群會越來越累', () => {
+  const s = newState(testWall(0)); startClimb(s); play(s, 1.5);
+  assert.ok(Math.max(s.st.mus.biL, s.st.mus.biR) < 0.35, `自動模式挑的位置二頭肌很輕鬆（${s.st.mus.biL.toFixed(2)}、${s.st.mus.biR.toFixed(2)}）`);
+  s.contacts.lf = { kind: 'free' }; s.contacts.rf = { kind: 'free' }; // 雙腳放掉，只靠雙手掛著
+  play(s, 0.4);
+  const arms = o => Math.max(o.biL, o.biR, o.latL, o.latR);
+  assert.ok(s.phase === 'climb' && arms(s.st.mus) > 0.3, `掛著時手臂的肌群在出力（${arms(s.st.mus).toFixed(2)}）`);
+  const f0 = arms(s.mus);
+  play(s, 3);
+  assert.ok(arms(s.mus) > f0 + 2, '掛著會越來越累');
+});
+test('安全墜落：雙腳著地後往後躺（頭朝離開牆的方向），不是往旁邊倒', () => {
+  const s = newState(testWall(0)); startClimb(s); play(s, 0.5);
+  const x0 = s.pelvis.x;
+  s.contacts.lh = { kind: 'free' }; s.contacts.rh = { kind: 'free' };
+  play(s, 4);
+  assert.equal(s.phase, 'fall');
+  const sk = poseOf(s);
+  assert.ok(Math.abs(sk.pelvis[0] - x0) < 0.3 && Math.abs(sk.head[0] - sk.pelvis[0]) < 0.05 && Math.abs(sk.pelvis[0] - s.landX) < 0.01, '沒有往左右倒');
+  assert.ok(sk.head[2] > sk.pelvis[2] + 0.5, '頭在骨盆後面（離牆更遠）');
+  assert.ok(sk.foot.l[2] < sk.pelvis[2] && sk.knee.l[1] > sk.pelvis[1] + 0.1, '腳留在前面、膝蓋屈起朝上');
+  assert.ok(sk.head[1] < 0.2 && sk.pelvis[1] < 0.15, '背貼著地墊');
+});
+
+test('關節活動度：手腳放得到的姿勢，肩、肘、髖、膝都在人做得到的範圍內；做不到的姿勢放不上去', () => {
+  const s = newState(testWall(0)); startClimb(s); play(s, 1);
+  assert.ok(Object.values(s.sk.bad).every(v => v < 0.16), JSON.stringify(s.sk.bad));
+  // 右手伸到身體左邊很遠的牆面上（手臂要穿過胸口）：長度搆得到，但肩膀轉不過去
+  const far = { x: s.pelvis.x - 0.55, y: s.pelvis.y + 0.35 };
+  s.mode = 'manual'; // 手動模式：身體不會自己移過去遷就
+  beginDrag(s, 'rh'); s.drag.target = far; step(s, 1 / 60);
+  assert.ok(!canReach(s, 'rh', far), '右手不能橫過胸口伸到左邊那麼遠');
+  endDrag(s);
 });

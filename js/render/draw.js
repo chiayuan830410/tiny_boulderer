@@ -1,7 +1,7 @@
-import { isHand } from "../core/types.js?v=42da64d9be";
-import { limbSide } from "../core/body.js?v=42da64d9be";
-import { WALL_THICK, flatBounds, project, projectWorld } from "./persp.js?v=42da64d9be";
-import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, canReach, nearestHold, poseOf, reachableHolds, shakeZone } from "../core/sim.js?v=42da64d9be";
+import { isHand } from "../core/types.js?v=1bfc380f50";
+import { limbSide } from "../core/body.js?v=1bfc380f50";
+import { WALL_THICK, flatBounds, project, projectWorld } from "./persp.js?v=1bfc380f50";
+import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, canReach, nearestHold, poseOf, reachableHolds, shakeZone } from "../core/sim.js?v=1bfc380f50";
 const PPM = 48;
 const GROUND_M = 0.25;
 const HOLD_Z = 0.05;
@@ -377,6 +377,20 @@ class Renderer {
       for (let i = 0; i < 17; i++) this.rect(g, Math.round(9 + lean * i), 20 - i, 2, 1, C.wall);
       this.rect(g, Math.round(13 + lean * 8), 11, 2, 2, C.hair);
       this.rect(g, Math.round(13 + lean * 6), 13, 2, 5, C.shirt);
+      const m = s.mus, mx = Math.max, col = (v2) => this.pumpColor(v2);
+      this.rect(g, 2, 27, 21, 31, "#1b1f2a");
+      this.rect(g, 11, 29, 3, 3, C.hair);
+      this.rect(g, 7, 33, 4, 2, col(mx(m.latL, m.deltL)));
+      this.rect(g, 14, 33, 4, 2, col(mx(m.latR, m.deltR)));
+      this.rect(g, 10, 33, 5, 10, col(m.core));
+      this.rect(g, 5, 34, 2, 6, col(mx(m.biL, m.triL)));
+      this.rect(g, 18, 34, 2, 6, col(mx(m.biR, m.triR)));
+      this.rect(g, 4, 41, 2, 6, col(s.pump.lh));
+      this.rect(g, 19, 41, 2, 6, col(s.pump.rh));
+      this.rect(g, 9, 44, 3, 6, col(mx(m.quadL, m.hamL)));
+      this.rect(g, 13, 44, 3, 6, col(mx(m.quadR, m.hamR)));
+      this.rect(g, 9, 51, 2, 5, col(m.calfL));
+      this.rect(g, 14, 51, 2, 5, col(m.calfR));
     }
   }
 }

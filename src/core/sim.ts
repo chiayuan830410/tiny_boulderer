@@ -3,6 +3,7 @@ import { Contact, Hold, LIMBS, Limb, Points, Vec, Wall, isHand } from './types.j
 import { ARM, BODY_Z_MIN, LEG, Reach, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from './body.js';
 import { HOLD_Z, Statics, Support, solveStatics } from './statics.js';
 import { Skeleton, V3, buildSkeleton, dist3, restEnd } from './skeleton.js';
+import { FATIGUE_K, Loads, MUSCLES, MUSCLE_NAME, Muscle, muscleLoads, worstMuscle } from './muscles.js';
 
 export const SNAP = 0.14;          // 放開時離岩點多近會吸附
 export const TOP_HOLD_SECONDS = 3; // 完攀要穩住幾秒
@@ -13,6 +14,9 @@ const PUMP_K = 28;           // pump 每秒 = PUMP_K × (出力比例 − 0.08)^
 /** 出力比例換算成費力程度：很小的出力不算累，越大累得越快 */
 export const strainOf = (e: number): number => Math.pow(Math.max(0, e - 0.08), 1.4);
 const PUMP_RECOVER = 1.0;
+// 其他肌群（SPEC 24.2）：疲勞每秒 = MUS_K × 疲勞倍率 × (出力比例 − 0.1)^1.6 × 全身疲勞 − MUS_RECOVER。80% 出力約撐 20 秒、50% 約 1 分鐘、兩成以下會回復
+const MUS_K = 9, MUS_RECOVER = 0.4;
+export const muscleStrain = (e: number): number => Math.pow(Math.max(0, Math.min(1.5, e) - 0.1), 1.6);
 const SHAKE_RECOVER = 7;     // 手放下休息時每秒回復
 const DRAG_RECOVER = 2;      // 手拖在半空時每秒回復
 const STAMINA_PER_SEC = 0.4;
@@ -36,7 +40,9 @@ export interface State {
   bodyZ: number;       // 骨盆離牆面多遠
   goalZ: number;       // 身體想移過去的離牆距離
   drag: Drag | null;
-  pump: { lh: number; rh: number };
+  pump: { lh: number; rh: number };   // 前臂的疲勞
+  mus: Record<Muscle, number>;        // 其他肌群的疲勞 0～100（SPEC 第 24 節）
+  weak: Partial<Record<Muscle, boolean>>; // 已經沒力的肌群（疲勞到 100，回復到 80 以下才恢復）
   stamina: number;
   time: number;      // 這一趟爬了幾秒
   topTimer: number;  // 雙手在 Top 點上穩了幾秒
@@ -65,7 +71,7 @@ export function newState(wall: Wall, mode: Mode = 'auto', attempts = 0): State {
     wall, phase: 'pre', mode,
     contacts: { lh: { kind: 'free' }, rh: { kind: 'free' }, lf: { kind: 'ground', x: cx - 0.15 }, rf: { kind: 'ground', x: cx + 0.15 } },
     pelvis: { x: cx, y: 0.82 }, bodyZ: 0.35, goalZ: 0.35, drag: null,
-    pump: { lh: 0, rh: 0 }, stamina: 100, time: 0, topTimer: 0, attempts, moves: 0, fallReason: '',
+    pump: { lh: 0, rh: 0 }, mus: Object.fromEntries(MUSCLES.map(m => [m, 0])) as Record<Muscle, number>, weak: {}, stamina: 100, time: 0, topTimer: 0, attempts, moves: 0, fallReason: '',
     st: null, sk: null, unstable: 0, goal: { x: cx, y: 0.82 }, goalOk: true, goalKey: '', stKey: '', slipT: 9, fallD: 0, fallT: 0, fallVy: 0, landT: -1, landX: 0, fallDir: 1,
   };
   s.pelvis = autoPelvis(attached(s)).p;
@@ -104,8 +110,8 @@ function allowed(s: State, limb: Limb, h: Hold): boolean {
 }
 
 /** 肢體末端離牆面多遠：抓在岩點上 0.05、貼在牆上 0、拖曳中當作要去抓點；踩在地上或空著回傳 null */
-function endZ(s: State, limb: Limb): number | null {
-  if (s.drag && s.drag.limb === limb) return HOLD_Z;
+function endZ(s: State, limb: Limb, extra?: Limb): number | null {
+  if (limb === extra || (s.drag && s.drag.limb === limb)) return HOLD_Z;
   const k = s.contacts[limb].kind;
   return k === 'hold' ? HOLD_Z : k === 'wall' ? 0 : null;
 }
@@ -118,6 +124,7 @@ export function reachAt(s: State, bodyZ: number, extra?: Limb): Reach {
   }
   return r;
 }
+export const ROM_TOL = 0.08; // 關節活動度可以超出多少還算做得到（約 5°）
 const REACH_Z = BODY_Z_MIN + 0.03; // 判斷搆不搆得到時，假設身體可以貼近牆面
 /** 四肢都在岩點上、身體貼近牆面時的伸展範圍（求解器判斷搆不搆得到用，跟遊戲裡同一個標準） */
 export const HOLD_REACH: Reach = Object.fromEntries(LIMBS.map(l => [l, planarReach(l, isHand(l) ? shoulderZ(REACH_Z) : REACH_Z, HOLD_Z)]));
@@ -126,8 +133,12 @@ export const HOLD_REACH: Reach = Object.fromEntries(LIMBS.map(l => [l, planarRea
 export function canReach(s: State, limb: Limb, target: Vec): boolean {
   const pts = attached(s), r = reachAt(s, REACH_Z, limb);
   delete pts[limb];
-  if (s.mode === 'manual') return reachFrom(s.pelvis, pts, limb, target, r);
-  return autoPelvis({ ...pts, [limb]: target }, r).err < 0.015;
+  const kin = { ...pts, [limb]: target };
+  if (s.mode === 'manual') return reachFrom(s.pelvis, pts, limb, target, r) && skeletonAt(s, s.pelvis, s.bodyZ, kin, 0, limb).bad[limb] < ROM_TOL;
+  const ap = autoPelvis(kin, r);
+  if (ap.err >= 0.015) return false;
+  // 長度搆得到還不夠：這一肢的關節也要彎得出來（SPEC 22.3）。身體貼近、中間、坐出去三種距離有一種做得到就算
+  return [REACH_Z, 0.32, 0.5].some(z => skeletonAt(s, project(ap.p, kin, reachAt(s, z, limb)).p, z, kin, 0, limb).bad[limb] < ROM_TOL);
 }
 
 /** 拖著這一肢時，哪些岩點可以放 */
@@ -223,12 +234,12 @@ export function setMode(s: State, m: Mode): void {
 }
 
 /** 四肢末端的立體位置：kin 裡有的用它（抓著、踩著、拖曳中），沒有的自然垂放 */
-function endsOf(s: State, pelvis: Vec, bodyZ: number, lean: number, kin: Points, t = 0): Record<Limb, V3> {
+function endsOf(s: State, pelvis: Vec, bodyZ: number, lean: number, kin: Points, t = 0, extra?: Limb): Record<Limb, V3> {
   const out = {} as Record<Limb, V3>;
   for (const l of LIMBS) {
     const p = kin[l];
     if (!p) { out[l] = restEnd(l, pelvis, bodyZ, lean, s.phase === 'climb' && isHand(l) ? Math.sin(t * 22) * 0.035 : 0); continue; }
-    const ez = endZ(s, l);
+    const ez = endZ(s, l, extra);
     out[l] = ez === null ? groundEnd(s, p.x, bodyZ) : [p.x, p.y, ez];
   }
   return out;
@@ -240,9 +251,9 @@ function groundEnd(s: State, x: number, d: number): V3 {
 }
 
 /** 身體在這個位置時的骨架。kin：四肢末端在牆面上的位置（拖曳中的也算） */
-export function skeletonAt(s: State, pelvis: Vec, bodyZ: number, kin: Points, t = 0): Skeleton {
+export function skeletonAt(s: State, pelvis: Vec, bodyZ: number, kin: Points, t = 0, extra?: Limb): Skeleton {
   const lean = leanOf(pelvis, kin);
-  return buildSkeleton(pelvis, bodyZ, lean, endsOf(s, pelvis, bodyZ, lean, kin, t));
+  return buildSkeleton(pelvis, bodyZ, lean, endsOf(s, pelvis, bodyZ, lean, kin, t, extra));
 }
 
 /** 這個姿勢的支點清單（給靜力平衡用）。pts 是撐著身體的手腳位置 */
@@ -251,7 +262,8 @@ export function supportsOf(s: State, sk: Skeleton, pts: Points): Support[] {
   for (const l of LIMBS) {
     const p = pts[l], c = s.contacts[l];
     if (!p) continue;
-    const legExt = l === 'lf' ? dist3(sk.hip.l, sk.foot.l) / LEG : l === 'rf' ? dist3(sk.hip.r, sk.foot.r) / LEG : 1; // 腿的伸展比例（立體距離）
+    let legExt = l === 'lf' ? dist3(sk.hip.l, sk.foot.l) / LEG : l === 'rf' ? dist3(sk.hip.r, sk.foot.r) / LEG : 1; // 腿的伸展比例（立體距離）
+    if ((l === 'lf' && s.weak.quadL) || (l === 'rf' && s.weak.quadR)) legExt = Math.min(legExt, 0.3); // 腿沒力：出不了力，重量回到手上
     if (c.kind === 'hold') {
       const h = holdOf(s, c.id);
       out.push(isHand(l) ? { limb: l, x: p.x, y: p.y, kind: 'hand', type: h.type, dir: h.dir } : { limb: l, x: p.x, y: p.y, kind: 'foot', legExt });
@@ -261,32 +273,37 @@ export function supportsOf(s: State, sk: Skeleton, pts: Points): Support[] {
 }
 
 /** 身體在這個位置時的靜力平衡。重心用骨架算（每個關節的立體位置照重量加權） */
-export function staticsAt(s: State, pelvis: Vec, bodyZ: number, pts: Points, kin: Points = pts): { st: Statics; sk: Skeleton } {
+export function staticsAt(s: State, pelvis: Vec, bodyZ: number, pts: Points, kin: Points = pts, lenient = false): { st: Statics; sk: Skeleton } {
   const sk = skeletonAt(s, pelvis, bodyZ, kin);
-  return { st: solveStatics(supportsOf(s, sk, pts), sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22), sk };
+  const st = solveStatics(supportsOf(s, sk, pts), sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22);
+  // 肌群：由骨架和支點的力算每組肌群的出力比例；有肌群超出上限就算撐不住
+  const mus = muscleLoads(sk, st.force as Partial<Record<Limb, V3>>, s.wall.angle), w = worstMuscle(mus, s.weak);
+  st.mus = mus;
+  // 關節活動度：撐著身體的手腳有哪一肢彎不出這個姿勢，就算撐不住
+  const rom = Math.max(...LIMBS.map(l => (pts[l] ? sk.bad[l] : 0)));
+  if (rom > (lenient ? ROM_TOL * 2 : ROM_TOL)) { st.ok = false; st.overload = Math.max(st.overload, rom); st.weakest = 'joint'; }
+  // lenient：判斷「現在這一刻撐不撐得住」時放寬一點。找身體位置時用嚴的標準，身體實際停的位置差一點點才不會被判成撐不住
+  if (st.ok && w.over > (lenient ? 0.12 : 0.02)) { st.ok = false; st.overload = Math.max(st.overload, w.over); st.weakest = w.muscle ?? undefined; }
+  return { st, sk };
 }
 
-/** 彎臂係數：手臂伸直最省力，越彎越費力（用肩膀到手的立體距離） */
-function bendOf(sk: Skeleton, limb: Limb): number {
-  const ext = Math.min(1, (limb === 'lh' ? dist3(sk.shoulder.l, sk.hand.l) : dist3(sk.shoulder.r, sk.hand.r)) / ARM);
-  return 1 + 1.8 * Math.max(0, 0.92 - ext);
-}
-
-/** 這個位置有多費力（越小越好）；撐不住的位置給很大的值 */
-function costAt(sk: Skeleton, st: Statics): number {
+/** 這個位置有多費力（越小越好）：前臂、腳、每組肌群的費力程度加總；撐不住的位置給很大的值。自動重心就是找這個值最小的位置 */
+function costAt(st: Statics): number {
   if (!st.ok) return 50 + st.residual * 100 + st.overload * 100;
   let c = 0;
   for (const l of LIMBS) {
     const e = st.effort[l];
     if (e === undefined) continue;
-    c += isHand(l) ? strainOf(e) * bendOf(sk, l) + 0.05 * e : 0.3 * e * e;
+    c += isHand(l) ? strainOf(e) + 0.05 * e : 0.3 * e * e;
   }
+  const mus = st.mus as Loads | undefined;
+  if (mus) for (const m of MUSCLES) c += (MUS_K / PUMP_K) * FATIGUE_K[m] * muscleStrain(mus[m]); // 跟前臂用同一個尺度：疲勞累積的速度
   return c;
 }
 
 export interface Pose { p: Vec; z: number; st: Statics; cost: number }
-const Z_FINE = [0.18, 0.32, 0.5], Z_COARSE = [0.2, 0.45];
-const XY_FINE: [number, number][] = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0.12, 0.12], [-0.12, 0.12], [0.12, -0.12], [-0.12, -0.12], [0.24, 0], [-0.24, 0], [0, 0.24], [0, -0.24]];
+const Z_FINE = [0.2, 0.32, 0.45], Z_COARSE = [0.2, 0.45]; // 細格子包含粗格子的每一點：求解器找得到的姿勢，遊戲裡一定也找得到
+const XY_FINE: [number, number][] = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0.12, 0.12], [-0.12, 0.12], [0.12, -0.12], [-0.12, -0.12], [0.24, 0], [-0.24, 0], [0, 0.24], [0, -0.24], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
 const XY_COARSE: [number, number][] = [[0, 0], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
 
 /**
@@ -299,17 +316,22 @@ export function bestPelvis(s: State, pts: Points, kin: Points, prev: Vec, coarse
   const tryAt = (q: Vec, z: number): void => {
     const pr = project(q, kin, reachAt(s, z));
     if (pr.err > 0.015) return;
-    const { st, sk } = staticsAt(s, pr.p, z, pts, kin);
-    const raw = costAt(sk, st), c = raw + 0.15 * dist(pr.p, prev) + 0.05 * Math.abs(z - s.bodyZ);
+    const { st } = staticsAt(s, pr.p, z, pts, kin);
+    const raw = costAt(st), c = raw + 0.15 * dist(pr.p, prev) + 0.05 * Math.abs(z - s.bodyZ);
     if (c < bestCost) { bestCost = c; best = { p: pr.p, z, st, cost: raw }; }
   };
   for (const z of coarse ? Z_COARSE : Z_FINE) {
     tryAt(prev, z);
     if (!onlyAt) for (const [dx, dy] of coarse ? XY_COARSE : XY_FINE) tryAt({ x: base.x + dx, y: base.y + dy }, z);
   }
+  // 細調：在最好的位置附近再找一圈（5 公分、2.5 公分），手才伸得到剛好打直的位置。求解器用粗格子時不做
+  if (best && !coarse && !onlyAt) for (const d of [0.05, 0.025]) {
+    const c: Pose = best;
+    for (const [dx, dy] of [[d, 0], [-d, 0], [0, d], [0, -d]]) tryAt({ x: c.p.x + dx, y: c.p.y + dy }, c.z);
+  }
   if (best) return best;
-  const z = REACH_Z, p = project(onlyAt ? prev : base, kin, reachAt(s, z)).p, { st, sk } = staticsAt(s, p, z, pts, kin);
-  return { p, z, st, cost: costAt(sk, st) };
+  const z = REACH_Z, p = project(onlyAt ? prev : base, kin, reachAt(s, z)).p, { st } = staticsAt(s, p, z, pts, kin);
+  return { p, z, st, cost: costAt(st) };
 }
 
 const GRAVITY = 9.8;
@@ -330,7 +352,6 @@ function fall(s: State, reason: string): void {
   const a = (s.wall.angle * Math.PI) / 180;
   s.fallD = s.pelvis.y * Math.sin(a) + s.bodyZ * Math.cos(a);
   s.pelvis = { x: s.pelvis.x, y: Math.max(LAND_Y, s.pelvis.y * Math.cos(a) - s.bodyZ * Math.sin(a)) };
-  s.fallDir = s.pelvis.x < s.wall.width / 2 ? 1 : -1; // 往牆面比較寬的那一側倒
 }
 
 /** 在牆上主動放手（按「重來」）：直接墜落 */
@@ -356,14 +377,14 @@ function stepFall(s: State, dt: number): void {
   }
   s.landT += dt;
   const k = lieK(s), crouch = LAND_Y + (CROUCH_Y - LAND_Y) * Math.min(1, s.landT / CROUCH_T);
-  s.pelvis = { x: s.landX + s.fallDir * 0.3 * k, y: crouch * (1 - k) + LIE_Y * k };
+  s.pelvis = { x: s.landX, y: crouch * (1 - k) + LIE_Y * k };
   if (s.landT >= CROUCH_T + TOPPLE_T + RESULT_DELAY) s.phase = 'fall';
 }
 
 /** 掉落時身體的傾斜：空中微微晃，落地後倒向一側直到躺平 */
 export function tiltOf(s: State): number | undefined {
   if (s.phase !== 'falling' && s.phase !== 'fall') return undefined;
-  return s.landT < 0 ? Math.sin(s.fallT * 9) * 0.18 : s.fallDir * lieK(s) * (Math.PI / 2);
+  return s.landT < 0 ? 0 : lieK(s) * (Math.PI / 2); // 往後躺的角度：0 站著、90° 仰躺
 }
 
 /** 世界座標（左右、離地高度、離牆腳的水平距離）→ 牆面座標 */
@@ -372,32 +393,32 @@ export function worldToWall(angle: number, p: V3): V3 {
   return [p[0], p[1] * c + p[2] * sn, p[2] * c - p[1] * sn];
 }
 
-/** 掉落和倒地時的骨架：先在世界座標裡擺好（空中手往上甩 → 雙腳著地屈膝 → 往旁邊倒成仰躺），再換成牆面座標 */
+/** 掉落和倒地時的骨架：先在世界座標裡擺好（空中手往上甩 → 雙腳著地屈膝 → 往後坐、背往後躺），再換成牆面座標。SPEC 13.5 */
 function fallPose(s: State, t: number): Skeleton {
-  const tilt = tiltOf(s) ?? 0, k = lieK(s), dir = s.fallDir, air = s.landT < 0;
-  const D = Math.max(s.fallD + 0.3, 0.6) + (s.fallD - Math.max(s.fallD + 0.3, 0.6)) * Math.max(0, 1 - s.fallT / 0.4); // 邊掉邊離開牆面
-  const px = s.pelvis.x, py = s.pelvis.y, nx = px + Math.sin(tilt) * 0.5, ny = py + Math.cos(tilt) * 0.5;
+  const phi = tiltOf(s) ?? 0, k = lieK(s), air = s.landT < 0;
+  const far = Math.max(s.fallD + 0.3, 0.6), D0 = far + (s.fallD - far) * Math.max(0, 1 - s.fallT / 0.4); // 邊掉邊離開牆面
+  const D = D0 + 0.4 * k; // 臀部往後坐
+  const px = s.pelvis.x, py = s.pelvis.y, up: V3 = [air ? Math.sin(s.fallT * 9) * 0.1 : 0, Math.cos(phi), Math.sin(phi)];
+  const neck: V3 = [px + up[0] * 0.5, py + up[1] * 0.5, D + up[2] * 0.5];
   const mix = (a: V3, b: V3): V3 => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
   const ends = {} as Record<Limb, V3>;
   for (const l of LIMBS) {
     const sd = limbSide(l);
     if (!isHand(l)) {
-      // 腳：空中垂著 → 著地踩在地墊上 → 躺平時一腳伸直、一腳屈膝
-      const stand: V3 = air ? [px + sd * 0.2, Math.max(0, py - 0.74), D - 0.08] : [s.landX + sd * 0.24, 0, D - 0.05];
-      const bent = l === (dir > 0 ? 'lf' : 'rf');
-      ends[l] = mix(stand, [px - dir * (bent ? 0.5 : 0.84), 0.03, D + sd * dir * 0.12]);
+      // 腳：空中垂著 → 著地踩在地墊上 → 躺下後腳留在原地，膝蓋屈起朝上
+      const stand: V3 = air ? [px + sd * 0.14, Math.max(0, py - 0.74), D - 0.08] : [s.landX + sd * 0.16, 0, D0 - 0.05];
+      ends[l] = mix(stand, [s.landX + sd * 0.18, 0.03, D0 - 0.05]);
     } else {
-      // 手：空中往上甩 → 著地放下 → 躺平時一手甩過頭、一手擱在肚子上
-      const up = air ? 1 : Math.max(0, 1 - s.landT * 5), wob = air ? Math.sin(t * 26 + sd) * 0.06 : 0;
-      const stand: V3 = [nx + sd * (0.4 + 0.1 * up) + wob, ny + 0.45 * up - 0.5 * (1 - up), D - 0.12];
-      const over = l === (dir > 0 ? 'rh' : 'lh');
-      ends[l] = mix(stand, over ? [nx + dir * 0.55, 0.04, D - sd * dir * 0.25] : [nx - dir * 0.3, 0.2, D]);
+      // 手：空中往上甩 → 著地放下 → 躺下後攤在身體兩側
+      const upK = air ? 1 : Math.max(0, 1 - s.landT * 5), wob = air ? Math.sin(t * 26 + sd) * 0.06 : 0;
+      const stand: V3 = [neck[0] + sd * (0.4 + 0.1 * upK) + wob, neck[1] + 0.45 * upK - 0.5 * (1 - upK), D - 0.12];
+      ends[l] = mix(stand, [px + sd * 0.55, 0.04, D + 0.3]);
     }
   }
-  const w = buildSkeleton({ x: px, y: py }, D, tilt, ends, { lie: k, dir });
+  const w = buildSkeleton({ x: px, y: py }, D, 0, ends, { up, right: [1, 0, 0], lying: k > 0.5 });
   const conv = (p: V3): V3 => worldToWall(s.wall.angle, [p[0], air ? p[1] : Math.max(0.02, p[1]), p[2]]);
   const pair = (q: { l: V3; r: V3 }): { l: V3; r: V3 } => ({ l: conv(q.l), r: conv(q.r) });
-  return { pelvis: conv(w.pelvis), neck: conv(w.neck), head: conv(w.head), shoulder: pair(w.shoulder), hip: pair(w.hip), elbow: pair(w.elbow), knee: pair(w.knee), hand: pair(w.hand), foot: pair(w.foot), com: conv(w.com) };
+  return { pelvis: conv(w.pelvis), neck: conv(w.neck), head: conv(w.head), shoulder: pair(w.shoulder), hip: pair(w.hip), elbow: pair(w.elbow), knee: pair(w.knee), hand: pair(w.hand), foot: pair(w.foot), com: conv(w.com), bad: w.bad };
 }
 
 /**
@@ -451,7 +472,7 @@ export function step(s: State, dt: number): void {
 
   // 靜力平衡：用骨架算重心，再算出每個支點的出力
   const stKey = sig + `|${Math.round(s.pelvis.x * 200)},${Math.round(s.pelvis.y * 200)},${Math.round(s.bodyZ * 200)}`;
-  if (stKey !== s.stKey || !s.st || !s.sk) { const r = staticsAt(s, s.pelvis, s.bodyZ, pts); s.st = r.st; s.sk = r.sk; s.stKey = stKey; }
+  if (stKey !== s.stKey || !s.st || !s.sk) { const r = staticsAt(s, s.pelvis, s.bodyZ, pts, pts, true); s.st = r.st; s.sk = r.sk; s.stKey = stKey; }
   const st = s.st, sk = s.sk;
 
   s.time += dt;
@@ -468,11 +489,21 @@ export function step(s: State, dt: number): void {
     else if (c.kind === 'free') rate = -SHAKE_RECOVER;
     else {
       const e = Math.min(1.5, st.effort[l] ?? 0);
-      rate = PUMP_K * strainOf(e) * bendOf(sk, l) * fatigue - recover;
+      rate = PUMP_K * strainOf(e) * fatigue - recover; // 彎臂的代價改由二頭肌負擔（SPEC 第 24 節）
       s.pump[l] += RISE_PUMP * rise * e;
     }
     s.pump[l] = Math.max(0, Math.min(100, s.pump[l] + rate * dt));
     if (s.pump[l] >= 100 && c.kind === 'hold' && !(s.drag && s.drag.limb === l)) s.contacts[l] = { kind: 'free' }; // pump 爆了，脫手
+  }
+  // 其他肌群的疲勞：跟前臂同一條式子，各有疲勞倍率。空著的手那一側的手臂肌群回復得快
+  const mus = st.mus as Loads | undefined;
+  if (mus) for (const m of MUSCLES) {
+    const side = m.endsWith('L') ? 'lh' : 'rh', arm = /^(bi|tri|lat|delt)/.test(m), c = s.contacts[side as 'lh' | 'rh'];
+    let rate = MUS_K * FATIGUE_K[m] * muscleStrain(mus[m]) * fatigue - MUS_RECOVER * (0.4 + 0.6 * (s.stamina / 100));
+    if (arm && s.drag && s.drag.limb === side) rate = -DRAG_RECOVER;
+    else if (arm && c.kind === 'free') rate = -SHAKE_RECOVER;
+    s.mus[m] = Math.max(0, Math.min(100, s.mus[m] + rate * dt));
+    if (s.mus[m] >= 100) s.weak[m] = true; else if (s.mus[m] < 80) s.weak[m] = false;
   }
   if (s.stamina <= 0) return fall(s, '體力耗盡');
 
@@ -485,7 +516,7 @@ export function step(s: State, dt: number): void {
       s.unstable = 0; s.slipT = 0;
     } else {
       const noHands = (['lh', 'rh'] as Limb[]).every(l => st.effort[l] === undefined || s.contacts[l].kind !== 'hold');
-      return fall(s, noHands ? '雙手都沒抓著' : s.pump.lh >= 100 || s.pump.rh >= 100 ? '前臂 pump 爆了，脫手' : st.overload > 0.02 && st.residual < 0.05 ? '撐不住體重' : '失去平衡，被甩下來');
+      return fall(s, noHands ? '雙手都沒抓著' : s.pump.lh >= 100 || s.pump.rh >= 100 ? '前臂 pump 爆了，脫手' : st.weakest === 'joint' ? '姿勢超出關節活動度' : st.weakest ? `${MUSCLE_NAME[st.weakest as Muscle]}${s.weak[st.weakest as Muscle] ? '沒力了' : '撐不住'}` : st.overload > 0.02 && st.residual < 0.05 ? '撐不住體重' : '失去平衡，被甩下來');
     }
   }
 
@@ -494,3 +525,11 @@ export function step(s: State, dt: number): void {
   s.topTimer = onTop ? s.topTimer + dt : 0;
   if (s.topTimer >= TOP_HOLD_SECONDS) s.phase = 'top';
 }
+
+/** 一隻手臂最累的肌群有多累（前臂、二頭、三頭、背闊、肩取最高）——畫面上左手、右手那條用 */
+export function armFatigue(s: State, side: 'l' | 'r'): number {
+  const S = side === 'l' ? 'L' : 'R';
+  return Math.max(s.pump[side === 'l' ? 'lh' : 'rh'], s.mus[`bi${S}` as Muscle], s.mus[`tri${S}` as Muscle], s.mus[`lat${S}` as Muscle], s.mus[`delt${S}` as Muscle]);
+}
+/** 全身最累的肌群有多累 */
+export const peakFatigue = (s: State): number => Math.max(s.pump.lh, s.pump.rh, ...MUSCLES.map(m => s.mus[m]));

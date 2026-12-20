@@ -6,6 +6,7 @@ const HAND = {
   crimp: { mu: 0.4, pullIn: 0.9, max: 0.7 },
   sloper: { mu: 0.5, pullIn: 0.25, max: 0.6 }
 };
+const HAND_W = 4;
 const FOOT_MU = 0.8, FOOT_HOOK = 0.3, FOOT_MAX = 2;
 const WALL_FOOT_MU = 0.7, WALL_HAND_MU = 0.5, WALL_HAND_MAX = 0.6;
 const HOLD_Z = 0.05;
@@ -42,7 +43,7 @@ function solveStatics(sup, cx, cy, angle, zc, hip = true) {
   if (hip) cols.push([0, 0, 1, 0, 0, 0]);
   const b = [0, cg, -sg, -zc * cg, 0, 0];
   const hi = new Float64Array(n).fill(10);
-  const fmax = sup.map(maxForce), w = fmax.map((f) => 1 / (f * f));
+  const fmax = sup.map(maxForce), w = fmax.map((f, i) => (sup[i].kind === "hand" || sup[i].kind === "handWall" ? HAND_W : 1) / (f * f));
   const RHO = 30, A = new Float64Array(n * 6);
   for (let j = 0; j < n; j++) for (let k = 0; k < 6; k++) A[j * 6 + k] = cols[j][k];
   const AtA = new Float64Array(n * n);
