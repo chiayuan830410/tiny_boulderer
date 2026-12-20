@@ -28,7 +28,8 @@ const mid = (a: V3, b: V3, t = 0.5): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[
  */
 function twoBone3(J: V3, E: V3, a: number, b: number, pref: V3, zMax = Infinity, rom?: (mid: V3, end: V3) => number): { mid: V3; end: V3; bad: number } {
   const v = sub(E, J), d0 = Math.hypot(v[0], v[1], v[2]) || 1e-6;
-  const d = Math.max(Math.abs(a - b) + 0.02, Math.min(a + b - 1e-4, d0)), u: V3 = [v[0] / d0, v[1] / d0, v[2] / d0];
+  const dMin = Math.sqrt(a * a + b * b - 2 * a * b * Math.cos(35 * Math.PI / 180)); // 關節最多彎到夾角 35°：再近的話末端會被推開，不會折得更小
+  const d = Math.max(dMin, Math.min(a + b - 1e-4, d0)), u: V3 = [v[0] / d0, v[1] / d0, v[2] / d0];
   const end: V3 = [J[0] + u[0] * d, J[1] + u[1] * d, J[2] + u[2] * d];
   const along = (a * a - b * b + d * d) / (2 * d), h = Math.sqrt(Math.max(0, a * a - along * along));
   const c: V3 = [J[0] + u[0] * along, J[1] + u[1] * along, J[2] + u[2] * along];
@@ -90,8 +91,21 @@ function legRom(fr: Frame, side: number, hip: V3, kn: V3, foot: V3): number {
   v += Math.max(0, Math.acos(Math.max(-1, Math.min(1, -tu))) - lim);
   // 髖：大腿往另一側收（內收）約 20°，往前抬時可以多一點
   v += Math.max(0, -out - (0.35 + 0.3 * Math.max(0, tf)));
-  // 膝：只能讓小腿往大腿的背面收，加上髖關節的旋轉，小腿不能跑到大腿正面那一側超過約 17°。大腿抬很高時旋轉的餘裕很大，不限
-  if (tu < 0.5) { const wp = sub(w, [t[0] * dot(w, t), t[1] * dot(w, t), t[2] * dot(w, t)]), l = Math.hypot(wp[0], wp[1], wp[2]); if (l > 0.2) v += Math.max(0, dot(wp, unit(frontOf(fr, t))) / l - 0.3) * l; }
+  // 膝：單向鉸鏈，小腿只能往大腿的「背面」收。髖關節能轉的量有限：大腿垂著時，小腿只能在正後方左右各約 45° 以內（不能往側邊或往前折）；
+  // 大腿往外、往前抬起來時，髖可以外旋，小腿可以從「背面」一路轉到「朝下」（青蛙腿、高抬腳踩點）。所以允許的方向 = 背面到朝下這一段，左右各 45°
+  {
+    const k = dot(w, t), wp: V3 = [w[0] - t[0] * k, w[1] - t[1] * k, w[2] - t[2] * k], l = Math.hypot(wp[0], wp[1], wp[2]);
+    if (l > 0.2) {
+      const n0 = unit(frontOf(fr, t)), back: V3 = [-n0[0], -n0[1], -n0[2]];
+      const dk = -dot(fr.up, t), dn: V3 = [-fr.up[0] - t[0] * dk, -fr.up[1] - t[1] * dk, -fr.up[2] - t[2] * dk], dl = Math.hypot(dn[0], dn[1], dn[2]); // 「朝下」在垂直大腿的平面上的方向
+      let best = dot(wp, back) / l;
+      if (dl > 0.35) { // 大腿抬起來超過約 20° 才有「朝下」這個選項
+        const d: V3 = [dn[0] / dl, dn[1] / dl, dn[2] / dl], m = unit([back[0] + d[0], back[1] + d[1], back[2] + d[2]]);
+        best = Math.max(best, dot(wp, d) / l, dot(wp, m) / l);
+      }
+      v += Math.max(0, Math.cos(45 * RAD) - best) * l;
+    }
+  }
   return v;
 }
 

@@ -2,7 +2,7 @@
 import { Hold, HoldType, Wall } from '../core/types.js';
 import { Rng } from './rng.js';
 
-export const GEN_VERSION = 3;
+export const GEN_VERSION = 4;
 export const WALL_W = 4, WALL_H = 4.5;
 
 /** 一條生成路線的身分：同樣的內容一定生成同一條線 */

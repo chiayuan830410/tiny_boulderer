@@ -57,10 +57,10 @@ try {
   await grab(pg, 'rh'); { const [x, y] = await screen(pg, 2.45, 2.15); await pg.mouse.move(x, y, { steps: 5 }); }
   await pg.waitForTimeout(250); await pg.screenshot({ path: OUT + '/tb_2_drag.png' }); await pg.mouse.up();
   check('手放在沒岩點的牆面上 = 撐牆', await pg.evaluate(() => __tb.s.contacts.rh.kind === 'wall'));
-  await grab(pg, 'rf'); await drop(pg, 2.8, 0.75);
+  await grab(pg, 'rf'); await drop(pg, 2.7, 0.3); // 往側下方踩牆（髖往側邊開有活動度上限，不能平舉到側邊）
   check('腳放在牆面上 = 踢牆／flag', await pg.evaluate(() => __tb.s.contacts.rf.kind === 'wall'));
   await grab(pg, 'rf'); await drop(pg, 3.9, 4.3);
-  check('放開在搆不到的地方會彈回原位', await pg.evaluate(() => __tb.s.contacts.rf.kind === 'wall' && Math.abs(__tb.s.contacts.rf.x - 2.8) < 0.08));
+  check('放開在搆不到的地方會彈回原位', await pg.evaluate(() => __tb.s.contacts.rf.kind === 'wall' && Math.abs(__tb.s.contacts.rf.x - 2.7) < 0.08), JSON.stringify(await pg.evaluate(() => [__tb.s.contacts.rf, __tb.s.st && __tb.s.st.ok, __tb.s.st && __tb.s.st.weakest, __tb.s.slipT])));
   await move(pg, practice.start[3]);
   await grab(pg, 'rh'); { const z = await pg.evaluate(() => [__tb.s.pelvis.x + 0.36, __tb.s.pelvis.y + 0.1]); await drop(pg, z[0], z[1]); }
   check('把手放進虛線圈 = 手放下休息', await pg.evaluate(() => __tb.s.contacts.rh.kind === 'free'));

@@ -9,9 +9,10 @@ export const MUSCLE_NAME: Record<Muscle, string> = {
   core: '核心', quadL: '左腿', quadR: '右腿', hamL: '左腿後', hamR: '右腿後', calfL: '左小腿', calfR: '右小腿',
 };
 // 最大力量（體重 × 公尺）
-const CAP = { bi: 0.11, tri: 0.08, lat: 0.24, delt: 0.11, core: 0.45, knee: 0.33, hip: 0.33, ham: 0.17, calf: 2.0 };
+const CAP = { bi: 0.11, tri: 0.08, lat: 0.24, delt: 0.11, core: 0.45, knee: 0.5, hip: 0.5, ham: 0.17, calf: 2.0 };
 /** 疲勞倍率：順序照 Frey Law & Avin (2010)——腳踝最耐、軀幹、手握（1.0）、手肘、膝、肩最不耐 */
 export const FATIGUE_K: Record<Muscle, number> = { biL: 1.1, biR: 1.1, triL: 1.1, triR: 1.1, latL: 1.4, latR: 1.4, deltL: 1.4, deltR: 1.4, core: 0.8, quadL: 1.2, quadR: 1.2, hamL: 1.2, hamR: 1.2, calfL: 0.6, calfR: 0.6 };
+export const BENT_ARM = 0.9; // 手肘彎到底時，光是維持彎曲二頭肌要出多少
 export const BURST = 1.3;  // 短時間可以出到最大力量的幾倍
 export const WEAK = 0.15;  // 沒力的肌群只剩多少
 export type Loads = Record<Muscle, number>;
@@ -46,6 +47,8 @@ export function muscleLoads(sk: Skeleton, force: Partial<Record<Limb, V3>>, angl
     // 手肘：只看繞著手肘轉軸的力矩。正的 = 外力要把手肘壓彎（三頭撐），負的 = 外力要把手肘拉直（二頭撐）
     const Te = add(moment(el, hd, F), moment(el, cFore, wFore)), ax = cross(sub(el, sh), sub(hd, el)), axl = len(ax);
     if (axl > 1e-5) { const c = dot(Te, ax) / axl; if (c > 0) out[`tri${S}` as Muscle] = c / CAP.tri; else out[`bi${S}` as Muscle] = -c / CAP.bi; }
+    // 彎著手臂抓點本身就要二頭肌出力維持角度；打直時是骨頭在掛（SPEC 24.4b）
+    if (len(F) > 0.02) { const u1 = sub(sh, el), u2 = sub(hd, el), ang = Math.acos(Math.max(-1, Math.min(1, dot(u1, u2) / ((len(u1) * len(u2)) || 1)))); out[`bi${S}` as Muscle] += BENT_ARM * Math.min(1, len(F) / 0.25) * Math.max(0, Math.min(1, (Math.PI - ang) / (145 * Math.PI / 180))); } // 手上的力越小，彎著越不費力（只是搭著的手不算）
     // 肩：看肩關節的力矩大小。手臂被拉著（岩點把手往遠離肩膀的方向拉，也就是人在「拉」）算背闊、後肩；
     // 手臂被壓著（人在「推、撐」）或只是舉著手，算三角肌、胸
     const Ts = add(add(moment(sh, hd, F), moment(sh, cFore, wFore)), moment(sh, cUp, wUp));

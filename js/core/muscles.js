@@ -1,4 +1,4 @@
-import { MASS } from "./skeleton.js?v=f974bbc9e6";
+import { MASS } from "./skeleton.js?v=4cf96030f7";
 const MUSCLES = ["biL", "biR", "triL", "triR", "latL", "latR", "deltL", "deltR", "core", "quadL", "quadR", "hamL", "hamR", "calfL", "calfR"];
 const MUSCLE_NAME = {
   biL: "\u5DE6\u4E8C\u982D\u808C",
@@ -17,8 +17,9 @@ const MUSCLE_NAME = {
   calfL: "\u5DE6\u5C0F\u817F",
   calfR: "\u53F3\u5C0F\u817F"
 };
-const CAP = { bi: 0.11, tri: 0.08, lat: 0.24, delt: 0.11, core: 0.45, knee: 0.33, hip: 0.33, ham: 0.17, calf: 2 };
+const CAP = { bi: 0.11, tri: 0.08, lat: 0.24, delt: 0.11, core: 0.45, knee: 0.5, hip: 0.5, ham: 0.17, calf: 2 };
 const FATIGUE_K = { biL: 1.1, biR: 1.1, triL: 1.1, triR: 1.1, latL: 1.4, latR: 1.4, deltL: 1.4, deltR: 1.4, core: 0.8, quadL: 1.2, quadR: 1.2, hamL: 1.2, hamR: 1.2, calfL: 0.6, calfR: 0.6 };
+const BENT_ARM = 0.9;
 const BURST = 1.3;
 const WEAK = 0.15;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -45,6 +46,10 @@ function muscleLoads(sk, force, angle) {
       const c = dot(Te, ax) / axl;
       if (c > 0) out[`tri${S}`] = c / CAP.tri;
       else out[`bi${S}`] = -c / CAP.bi;
+    }
+    if (len(F) > 0.02) {
+      const u1 = sub(sh, el), u2 = sub(hd, el), ang = Math.acos(Math.max(-1, Math.min(1, dot(u1, u2) / (len(u1) * len(u2) || 1))));
+      out[`bi${S}`] += BENT_ARM * Math.min(1, len(F) / 0.25) * Math.max(0, Math.min(1, (Math.PI - ang) / (145 * Math.PI / 180)));
     }
     const Ts = add(add(moment(sh, hd, F), moment(sh, cFore, wFore)), moment(sh, cUp, wUp));
     if (dot(F, sub(hd, sh)) > 1e-6) out[`lat${S}`] = len(Ts) / CAP.lat;
@@ -80,6 +85,7 @@ function worstMuscle(e, weak) {
   return { over, muscle };
 }
 export {
+  BENT_ARM,
   BURST,
   FATIGUE_K,
   MUSCLES,

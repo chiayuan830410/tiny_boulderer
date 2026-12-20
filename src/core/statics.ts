@@ -63,7 +63,7 @@ function rays(s: Support): Vec3[] {
  * 未知數：每個基本方向用多少（≥0）。條件：合力 = 0、合力矩 = 0。
  * 在可行解裡挑「各支點出力比例平方和」最小的；用座標下降法解，結果固定可重現。
  */
-export function solveStatics(sup: Support[], cx: number, cy: number, angle: number, zc: number, hip = true): Statics {
+export function solveStatics(sup: Support[], cx: number, cy: number, angle: number, zc: number, hip = true, hang = false): Statics {
   const th = (angle * Math.PI) / 180, cg = Math.cos(th), sg = Math.sin(th);
   const cols: number[][] = [], owner: number[] = [], dirs: Vec3[] = [];
   sup.forEach((s, i) => {
@@ -79,7 +79,7 @@ export function solveStatics(sup: Support[], cx: number, cy: number, angle: numb
   const b = [0, cg, -sg, -zc * cg, 0, 0]; // 力矩是對「重心在牆面上的投影點」算的，重心離牆的距離讓重力多出一個力矩
   const hi = new Float64Array(n).fill(10);
   // 分配力的原則：整體出力最小，而且手的出力算得比腳貴（HAND_W 倍）——腿比手有力又耐久，能用腳撐的就不用手拉（SPEC 24.4）
-  const fmax = sup.map(maxForce), w = fmax.map((f, i) => (sup[i].kind === 'hand' || sup[i].kind === 'handWall' ? HAND_W : 1) / (f * f));
+  const fmax = sup.map(maxForce), w = fmax.map((f, i) => ((sup[i].kind === 'hand' || sup[i].kind === 'handWall') !== hang ? HAND_W : 1) / (f * f)); // hang：反過來，腳算貴——體重掛在手上、腿放鬆（SPEC 24.4b）
   const RHO = 30, A = new Float64Array(n * 6);
   for (let j = 0; j < n; j++) for (let k = 0; k < 6; k++) A[j * 6 + k] = cols[j][k];
   const AtA = new Float64Array(n * n);

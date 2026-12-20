@@ -1,8 +1,8 @@
-import { LIMBS, isHand } from "./types.js?v=f974bbc9e6";
-import { BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=f974bbc9e6";
-import { HOLD_Z, solveStatics } from "./statics.js?v=f974bbc9e6";
-import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=f974bbc9e6";
-import { FATIGUE_K, MUSCLES, MUSCLE_NAME, muscleLoads, worstMuscle } from "./muscles.js?v=f974bbc9e6";
+import { LIMBS, isHand } from "./types.js?v=4cf96030f7";
+import { BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=4cf96030f7";
+import { HOLD_Z, solveStatics } from "./statics.js?v=4cf96030f7";
+import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=4cf96030f7";
+import { FATIGUE_K, MUSCLES, MUSCLE_NAME, muscleLoads, worstMuscle } from "./muscles.js?v=4cf96030f7";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;
@@ -98,6 +98,7 @@ function reachAt(s, bodyZ, extra) {
 }
 const ROM_TOL = 0.08;
 const REACH_Z = BODY_Z_MIN + 0.03;
+const REACH_TRY = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0, -0.24]];
 const HOLD_REACH = Object.fromEntries(LIMBS.map((l) => [l, planarReach(l, isHand(l) ? shoulderZ(REACH_Z) : REACH_Z, HOLD_Z)]));
 function canReach(s, limb, target) {
   const pts = attached(s), r = reachAt(s, REACH_Z, limb);
@@ -106,7 +107,11 @@ function canReach(s, limb, target) {
   if (s.mode === "manual") return reachFrom(s.pelvis, pts, limb, target, r) && skeletonAt(s, s.pelvis, s.bodyZ, kin, 0, limb).bad[limb] < ROM_TOL;
   const ap = autoPelvis(kin, r);
   if (ap.err >= 0.015) return false;
-  return [REACH_Z, 0.32, 0.5].some((z) => skeletonAt(s, project(ap.p, kin, reachAt(s, z, limb)).p, z, kin, 0, limb).bad[limb] < ROM_TOL);
+  for (const z of [0.2, 0.45]) for (const [dx, dy] of REACH_TRY) {
+    const pr = project({ x: ap.p.x + dx, y: ap.p.y + dy }, kin, reachAt(s, z, limb));
+    if (pr.err < 0.015 && skeletonAt(s, pr.p, z, kin, 0, limb).bad[limb] < ROM_TOL * 2) return true;
+  }
+  return false;
 }
 function reachableHolds(s, limb) {
   return s.wall.holds.filter((h) => allowed(s, limb, h) && canReach(s, limb, { x: h.x + limbSide(limb) * 0.03, y: h.y }));
@@ -184,7 +189,14 @@ function endDrag(s) {
 }
 function moveBody(s, p) {
   if (s.mode !== "manual" || s.phase !== "pre" && s.phase !== "climb") return;
-  s.pelvis = project(p, attached(s), reachAt(s, s.bodyZ)).p;
+  const pts = attached(s), q = project(p, pts, reachAt(s, s.bodyZ)).p;
+  const worst = (at) => {
+    const sk = skeletonAt(s, at, s.bodyZ, pts);
+    return Math.max(...LIMBS.map((l) => pts[l] ? sk.bad[l] : 0));
+  };
+  const b1 = worst(q);
+  if (b1 > ROM_TOL && b1 >= worst(s.pelvis)) return;
+  s.pelvis = q;
 }
 function setMode(s, m) {
   s.mode = m;
@@ -226,19 +238,28 @@ function supportsOf(s, sk, pts) {
 }
 function staticsAt(s, pelvis, bodyZ, pts, kin = pts, lenient = false) {
   const sk = skeletonAt(s, pelvis, bodyZ, kin);
-  const st = solveStatics(supportsOf(s, sk, pts), sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22);
-  const mus = muscleLoads(sk, st.force, s.wall.angle), w = worstMuscle(mus, s.weak);
-  st.mus = mus;
-  const rom = Math.max(...LIMBS.map((l) => pts[l] ? sk.bad[l] : 0));
-  if (rom > (lenient ? ROM_TOL * 2 : ROM_TOL)) {
-    st.ok = false;
-    st.overload = Math.max(st.overload, rom);
-    st.weakest = "joint";
-  }
-  if (st.ok && w.over > (lenient ? 0.12 : 0.02)) {
-    st.ok = false;
-    st.overload = Math.max(st.overload, w.over);
-    st.weakest = w.muscle ?? void 0;
+  const sup = supportsOf(s, sk, pts), hands = sup.some((q) => q.kind === "hand"), feet = sup.some((q) => q.kind === "foot" || q.kind === "footWall");
+  const judge = (hang) => {
+    const st2 = solveStatics(sup, sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22, hang);
+    const mus = muscleLoads(sk, st2.force, s.wall.angle), w = worstMuscle(mus, s.weak);
+    st2.mus = mus;
+    const rom = Math.max(...LIMBS.map((l) => pts[l] ? sk.bad[l] : 0));
+    if (rom > (lenient ? ROM_TOL * 2 : ROM_TOL)) {
+      st2.ok = false;
+      st2.overload = Math.max(st2.overload, rom);
+      st2.weakest = "joint";
+    }
+    if (st2.ok && w.over > (lenient ? 0.12 : 0.02)) {
+      st2.ok = false;
+      st2.overload = Math.max(st2.overload, w.over);
+      st2.weakest = w.muscle ?? void 0;
+    }
+    return st2;
+  };
+  let st = judge(false);
+  if (hands && feet) {
+    const alt = judge(true);
+    if (costAt(alt) < costAt(st)) st = alt;
   }
   return { st, sk };
 }
@@ -254,7 +275,7 @@ function costAt(st) {
   if (mus) for (const m of MUSCLES) c += MUS_K / PUMP_K * FATIGUE_K[m] * muscleStrain(mus[m]);
   return c;
 }
-const Z_FINE = [0.2, 0.32, 0.45], Z_COARSE = [0.2, 0.45];
+const Z_FINE = [0.2, 0.32, 0.45, 0.6], Z_COARSE = [0.2, 0.45];
 const XY_FINE = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0.12, 0.12], [-0.12, 0.12], [0.12, -0.12], [-0.12, -0.12], [0.24, 0], [-0.24, 0], [0, 0.24], [0, -0.24], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
 const XY_COARSE = [[0, 0], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
 function bestPelvis(s, pts, kin, prev, coarse = false, onlyAt = false) {
@@ -402,8 +423,14 @@ function step(s, dt) {
     }
     const k = Math.min(1, dt * 10), d0 = dist(s.pelvis, s.goal) + Math.abs(s.bodyZ - s.goalZ);
     s.bodyZ += (s.goalZ - s.bodyZ) * k;
-    s.pelvis = project({ x: s.pelvis.x + (s.goal.x - s.pelvis.x) * k, y: s.pelvis.y + (s.goal.y - s.pelvis.y) * k }, pts, reachAt(s, s.bodyZ)).p;
-    const d1 = dist(s.pelvis, s.goal) + Math.abs(s.bodyZ - s.goalZ);
+    const lin = { x: s.pelvis.x + (s.goal.x - s.pelvis.x) * k, y: s.pelvis.y + (s.goal.y - s.pelvis.y) * k }, pj = project(lin, pts, reachAt(s, s.bodyZ)).p;
+    s.pelvis = dist(pj, s.goal) < dist(s.pelvis, s.goal) - 1e-4 ? pj : lin;
+    let d1 = dist(s.pelvis, s.goal) + Math.abs(s.bodyZ - s.goalZ);
+    if (d1 <= 0.03) {
+      s.bodyZ = s.goalZ;
+      s.pelvis = project(s.goal, pts, reachAt(s, s.bodyZ)).p;
+      d1 = 0;
+    }
     approaching = s.goalOk && d1 > 0.03 && d1 < d0 - 1e-4;
   } else {
     const key = sig + `|${Math.round(s.pelvis.x * 50)},${Math.round(s.pelvis.y * 50)}`;

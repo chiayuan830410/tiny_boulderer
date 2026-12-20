@@ -291,7 +291,8 @@ function bar(id: string, v: number, danger: boolean): void {
   el.style.background = bad > 80 ? '#ff4b4b' : bad > 55 ? '#ffb020' : '#4fe08a';
 }
 function hud(): void {
-  bar('pumpL', armFatigue(s, 'l'), true); bar('pumpR', armFatigue(s, 'r'), true); // 該側手臂最累的肌群（SPEC 24.5） bar('stam', s.stamina, false);
+  // 左手、右手：該側手臂最累的肌群（SPEC 24.5）
+  bar('pumpL', armFatigue(s, 'l'), true); bar('pumpR', armFatigue(s, 'r'), true); bar('stam', s.stamina, false);
   $('time').textContent = fmt(s.time);
   $('tries').textContent = `第 ${Math.max(1, s.attempts + (s.phase === 'pre' ? 1 : 0))} 次`;
   $('btnMode').textContent = s.mode === 'auto' ? '重心：自動' : '重心：手動';

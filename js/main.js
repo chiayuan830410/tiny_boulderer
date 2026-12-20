@@ -1,15 +1,15 @@
-import { LIMBS } from "./core/types.js?v=f974bbc9e6";
-import { dist } from "./core/body.js?v=f974bbc9e6";
-import { ANGLES } from "./core/wall.js?v=f974bbc9e6";
-import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step, armFatigue } from "./core/sim.js?v=f974bbc9e6";
-import { LEVELS } from "./gen/levels.js?v=f974bbc9e6";
-import { searchRoute } from "./gen/grade.js?v=f974bbc9e6";
-import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=f974bbc9e6";
-import { MAX_YAW, flatBounds, project, unproject } from "./render/persp.js?v=f974bbc9e6";
-import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=f974bbc9e6";
-import { FREE_LEVELS, better, load, store } from "./ui/storage.js?v=f974bbc9e6";
-import { GEN_VERSION } from "./gen/generator.js?v=f974bbc9e6";
-import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=f974bbc9e6";
+import { LIMBS } from "./core/types.js?v=4cf96030f7";
+import { dist } from "./core/body.js?v=4cf96030f7";
+import { ANGLES } from "./core/wall.js?v=4cf96030f7";
+import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step, armFatigue } from "./core/sim.js?v=4cf96030f7";
+import { LEVELS } from "./gen/levels.js?v=4cf96030f7";
+import { searchRoute } from "./gen/grade.js?v=4cf96030f7";
+import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=4cf96030f7";
+import { MAX_YAW, flatBounds, project, unproject } from "./render/persp.js?v=4cf96030f7";
+import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=4cf96030f7";
+import { FREE_LEVELS, better, load, store } from "./ui/storage.js?v=4cf96030f7";
+import { GEN_VERSION } from "./gen/generator.js?v=4cf96030f7";
+import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=4cf96030f7";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage"), loupe = $("loupe");
 const ctx = cv.getContext("2d"), lctx = loupe.getContext("2d");
@@ -366,6 +366,7 @@ function bar(id, v, danger) {
 function hud() {
   bar("pumpL", armFatigue(s, "l"), true);
   bar("pumpR", armFatigue(s, "r"), true);
+  bar("stam", s.stamina, false);
   $("time").textContent = fmt(s.time);
   $("tries").textContent = `\u7B2C ${Math.max(1, s.attempts + (s.phase === "pre" ? 1 : 0))} \u6B21`;
   $("btnMode").textContent = s.mode === "auto" ? "\u91CD\u5FC3\uFF1A\u81EA\u52D5" : "\u91CD\u5FC3\uFF1A\u624B\u52D5";

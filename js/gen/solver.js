@@ -1,5 +1,5 @@
-import { autoPelvis, autoTarget } from "../core/body.js?v=f974bbc9e6";
-import { HOLD_REACH, peakFatigue, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=f974bbc9e6";
+import { autoPelvis, autoTarget } from "../core/body.js?v=4cf96030f7";
+import { HOLD_REACH, peakFatigue, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=4cf96030f7";
 const L = ["lh", "rh", "lf", "rf"];
 function poseEval(s, ids) {
   L.forEach((l, i) => {

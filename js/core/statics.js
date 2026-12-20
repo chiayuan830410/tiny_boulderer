@@ -28,7 +28,7 @@ function rays(s) {
   if (type === "pinch") return [mk(0.6, 1, -h.pullIn), mk(0.6, -1, -h.pullIn), mk(0.6, 1, 0.3), mk(0.6, -1, 0.3)];
   return [mk(1, h.mu, -h.pullIn), mk(1, -h.mu, -h.pullIn), mk(1, h.mu, 0.5), mk(1, -h.mu, 0.5)];
 }
-function solveStatics(sup, cx, cy, angle, zc, hip = true) {
+function solveStatics(sup, cx, cy, angle, zc, hip = true, hang = false) {
   const th = angle * Math.PI / 180, cg = Math.cos(th), sg = Math.sin(th);
   const cols = [], owner = [], dirs = [];
   sup.forEach((s, i) => {
@@ -43,7 +43,7 @@ function solveStatics(sup, cx, cy, angle, zc, hip = true) {
   if (hip) cols.push([0, 0, 1, 0, 0, 0]);
   const b = [0, cg, -sg, -zc * cg, 0, 0];
   const hi = new Float64Array(n).fill(10);
-  const fmax = sup.map(maxForce), w = fmax.map((f, i) => (sup[i].kind === "hand" || sup[i].kind === "handWall" ? HAND_W : 1) / (f * f));
+  const fmax = sup.map(maxForce), w = fmax.map((f, i) => ((sup[i].kind === "hand" || sup[i].kind === "handWall") !== hang ? HAND_W : 1) / (f * f));
   const RHO = 30, A = new Float64Array(n * 6);
   for (let j = 0; j < n; j++) for (let k = 0; k < 6; k++) A[j * 6 + k] = cols[j][k];
   const AtA = new Float64Array(n * n);

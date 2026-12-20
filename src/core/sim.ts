@@ -125,7 +125,8 @@ export function reachAt(s: State, bodyZ: number, extra?: Limb): Reach {
   return r;
 }
 export const ROM_TOL = 0.08; // 關節活動度可以超出多少還算做得到（約 5°）
-const REACH_Z = BODY_Z_MIN + 0.03; // 判斷搆不搆得到時，假設身體可以貼近牆面
+const REACH_Z = BODY_Z_MIN + 0.03;
+const REACH_TRY: [number, number][] = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0, -0.24]]; // 判斷搆不搆得到時，假設身體可以貼近牆面
 /** 四肢都在岩點上、身體貼近牆面時的伸展範圍（求解器判斷搆不搆得到用，跟遊戲裡同一個標準） */
 export const HOLD_REACH: Reach = Object.fromEntries(LIMBS.map(l => [l, planarReach(l, isHand(l) ? shoulderZ(REACH_Z) : REACH_Z, HOLD_Z)]));
 
@@ -137,8 +138,12 @@ export function canReach(s: State, limb: Limb, target: Vec): boolean {
   if (s.mode === 'manual') return reachFrom(s.pelvis, pts, limb, target, r) && skeletonAt(s, s.pelvis, s.bodyZ, kin, 0, limb).bad[limb] < ROM_TOL;
   const ap = autoPelvis(kin, r);
   if (ap.err >= 0.015) return false;
-  // 長度搆得到還不夠：這一肢的關節也要彎得出來（SPEC 22.3）。身體貼近、中間、坐出去三種距離有一種做得到就算
-  return [REACH_Z, 0.32, 0.5].some(z => skeletonAt(s, project(ap.p, kin, reachAt(s, z, limb)).p, z, kin, 0, limb).bad[limb] < ROM_TOL);
+  // 長度搆得到還不夠：這一肢的關節也要彎得出來（SPEC 22.3）。身體在附近幾個位置、貼近或坐出去，有一種做得到就算
+  for (const z of [0.2, 0.45]) for (const [dx, dy] of REACH_TRY) {
+    const pr = project({ x: ap.p.x + dx, y: ap.p.y + dy }, kin, reachAt(s, z, limb));
+    if (pr.err < 0.015 && skeletonAt(s, pr.p, z, kin, 0, limb).bad[limb] < ROM_TOL * 2) return true;
+  }
+  return false;
 }
 
 /** 拖著這一肢時，哪些岩點可以放 */
@@ -226,7 +231,12 @@ export function endDrag(s: State): void {
 /** 手動模式：把身體拖到某個位置（會被抓著的手腳拉住） */
 export function moveBody(s: State, p: Vec): void {
   if (s.mode !== 'manual' || (s.phase !== 'pre' && s.phase !== 'climb')) return;
-  s.pelvis = project(p, attached(s), reachAt(s, s.bodyZ)).p;
+  const pts = attached(s), q = project(p, pts, reachAt(s, s.bodyZ)).p;
+  // 會讓關節超出活動度的位置拖不過去（SPEC 22.3）；已經超出的話，只准往比較好的方向移
+  const worst = (at: Vec): number => { const sk = skeletonAt(s, at, s.bodyZ, pts); return Math.max(...LIMBS.map(l => (pts[l] ? sk.bad[l] : 0))); };
+  const b1 = worst(q);
+  if (b1 > ROM_TOL && b1 >= worst(s.pelvis)) return;
+  s.pelvis = q;
 }
 
 export function setMode(s: State, m: Mode): void {
@@ -275,15 +285,22 @@ export function supportsOf(s: State, sk: Skeleton, pts: Points): Support[] {
 /** 身體在這個位置時的靜力平衡。重心用骨架算（每個關節的立體位置照重量加權） */
 export function staticsAt(s: State, pelvis: Vec, bodyZ: number, pts: Points, kin: Points = pts, lenient = false): { st: Statics; sk: Skeleton } {
   const sk = skeletonAt(s, pelvis, bodyZ, kin);
-  const st = solveStatics(supportsOf(s, sk, pts), sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22);
-  // 肌群：由骨架和支點的力算每組肌群的出力比例；有肌群超出上限就算撐不住
-  const mus = muscleLoads(sk, st.force as Partial<Record<Limb, V3>>, s.wall.angle), w = worstMuscle(mus, s.weak);
-  st.mus = mus;
-  // 關節活動度：撐著身體的手腳有哪一肢彎不出這個姿勢，就算撐不住
-  const rom = Math.max(...LIMBS.map(l => (pts[l] ? sk.bad[l] : 0)));
-  if (rom > (lenient ? ROM_TOL * 2 : ROM_TOL)) { st.ok = false; st.overload = Math.max(st.overload, rom); st.weakest = 'joint'; }
-  // lenient：判斷「現在這一刻撐不撐得住」時放寬一點。找身體位置時用嚴的標準，身體實際停的位置差一點點才不會被判成撐不住
-  if (st.ok && w.over > (lenient ? 0.12 : 0.02)) { st.ok = false; st.overload = Math.max(st.overload, w.over); st.weakest = w.muscle ?? undefined; }
+  // 體重踩在腳上還是掛在手上，兩種分配都算，挑全身肌群比較省的那一種（SPEC 24.4b）
+  const sup = supportsOf(s, sk, pts), hands = sup.some(q => q.kind === 'hand'), feet = sup.some(q => q.kind === 'foot' || q.kind === 'footWall');
+  const judge = (hang: boolean): Statics => {
+    const st = solveStatics(sup, sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22, hang);
+    // 肌群：由骨架和支點的力算每組肌群的出力比例；有肌群超出上限就算撐不住
+    const mus = muscleLoads(sk, st.force as Partial<Record<Limb, V3>>, s.wall.angle), w = worstMuscle(mus, s.weak);
+    st.mus = mus;
+    // 關節活動度：撐著身體的手腳有哪一肢彎不出這個姿勢，就算撐不住
+    const rom = Math.max(...LIMBS.map(l => (pts[l] ? sk.bad[l] : 0)));
+    if (rom > (lenient ? ROM_TOL * 2 : ROM_TOL)) { st.ok = false; st.overload = Math.max(st.overload, rom); st.weakest = 'joint'; }
+    // lenient：判斷「現在這一刻撐不撐得住」時放寬一點。找身體位置時用嚴的標準，身體實際停的位置差一點點才不會被判成撐不住
+    if (st.ok && w.over > (lenient ? 0.12 : 0.02)) { st.ok = false; st.overload = Math.max(st.overload, w.over); st.weakest = w.muscle ?? undefined; }
+    return st;
+  };
+  let st = judge(false);
+  if (hands && feet) { const alt = judge(true); if (costAt(alt) < costAt(st)) st = alt; }
   return { st, sk };
 }
 
@@ -302,7 +319,7 @@ function costAt(st: Statics): number {
 }
 
 export interface Pose { p: Vec; z: number; st: Statics; cost: number }
-const Z_FINE = [0.2, 0.32, 0.45], Z_COARSE = [0.2, 0.45]; // 細格子包含粗格子的每一點：求解器找得到的姿勢，遊戲裡一定也找得到
+const Z_FINE = [0.2, 0.32, 0.45, 0.6], Z_COARSE = [0.2, 0.45]; // 細格子包含粗格子的每一點：求解器找得到的姿勢，遊戲裡一定也找得到
 const XY_FINE: [number, number][] = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0.12, 0.12], [-0.12, 0.12], [0.12, -0.12], [-0.12, -0.12], [0.24, 0], [-0.24, 0], [0, 0.24], [0, -0.24], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
 const XY_COARSE: [number, number][] = [[0, 0], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
 
@@ -458,8 +475,11 @@ export function step(s: State, dt: number): void {
     if (key !== s.goalKey) { const g = bestPelvis(s, pts, kin, s.pelvis); s.goal = g.p; s.goalZ = g.z; s.goalOk = g.st.ok; s.goalKey = key; }
     const k = Math.min(1, dt * 10), d0 = dist(s.pelvis, s.goal) + Math.abs(s.bodyZ - s.goalZ);
     s.bodyZ += (s.goalZ - s.bodyZ) * k;
-    s.pelvis = project({ x: s.pelvis.x + (s.goal.x - s.pelvis.x) * k, y: s.pelvis.y + (s.goal.y - s.pelvis.y) * k }, pts, reachAt(s, s.bodyZ)).p;
-    const d1 = dist(s.pelvis, s.goal) + Math.abs(s.bodyZ - s.goalZ);
+    // 目標位置是算過搆得到的，直接朝它走直線（中途不再一步步修正，不然有時會被長度限制卡在半路到不了）
+    const lin = { x: s.pelvis.x + (s.goal.x - s.pelvis.x) * k, y: s.pelvis.y + (s.goal.y - s.pelvis.y) * k }, pj = project(lin, pts, reachAt(s, s.bodyZ)).p;
+    s.pelvis = dist(pj, s.goal) < dist(s.pelvis, s.goal) - 1e-4 ? pj : lin; // 平常照手腳長度修正著走；修正後反而到不了（卡在半路）時才直接走直線
+    let d1 = dist(s.pelvis, s.goal) + Math.abs(s.bodyZ - s.goalZ);
+    if (d1 <= 0.03) { s.bodyZ = s.goalZ; s.pelvis = project(s.goal, pts, reachAt(s, s.bodyZ)).p; d1 = 0; } // 快到了就直接停在算好的位置：差一公分關節就可能卡在活動度的邊界上
     approaching = s.goalOk && d1 > 0.03 && d1 < d0 - 1e-4; // 身體正移往撐得住的位置
   } else {
     // 手動模式：牆面上的位置由玩家拖，離牆的距離自動挑最省力的

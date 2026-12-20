@@ -1,4 +1,4 @@
-import { ARM, HIP_HALF, LEG, SHOULDER_HALF, TORSO, HEAD_R, shoulderZ } from "./body.js?v=f974bbc9e6";
+import { ARM, HIP_HALF, LEG, SHOULDER_HALF, TORSO, HEAD_R, shoulderZ } from "./body.js?v=4cf96030f7";
 const UPPER_ARM = 0.32, FOREARM = ARM - UPPER_ARM, THIGH = 0.43, SHIN = LEG - THIGH;
 const MIN_Z = 0.05;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -6,7 +6,8 @@ const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const mid = (a, b, t = 0.5) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 function twoBone3(J, E, a, b, pref, zMax = Infinity, rom) {
   const v = sub(E, J), d0 = Math.hypot(v[0], v[1], v[2]) || 1e-6;
-  const d = Math.max(Math.abs(a - b) + 0.02, Math.min(a + b - 1e-4, d0)), u = [v[0] / d0, v[1] / d0, v[2] / d0];
+  const dMin = Math.sqrt(a * a + b * b - 2 * a * b * Math.cos(35 * Math.PI / 180));
+  const d = Math.max(dMin, Math.min(a + b - 1e-4, d0)), u = [v[0] / d0, v[1] / d0, v[2] / d0];
   const end = [J[0] + u[0] * d, J[1] + u[1] * d, J[2] + u[2] * d];
   const along = (a * a - b * b + d * d) / (2 * d), h = Math.sqrt(Math.max(0, a * a - along * along));
   const c = [J[0] + u[0] * along, J[1] + u[1] * along, J[2] + u[2] * along];
@@ -68,9 +69,18 @@ function legRom(fr, side, hip, kn, foot) {
   const ff = Math.max(0, tf) / Math.hypot(tf, out, 1e-6), lim = (65 + 55 * ff * ff) * RAD;
   v += Math.max(0, Math.acos(Math.max(-1, Math.min(1, -tu))) - lim);
   v += Math.max(0, -out - (0.35 + 0.3 * Math.max(0, tf)));
-  if (tu < 0.5) {
-    const wp = sub(w, [t[0] * dot(w, t), t[1] * dot(w, t), t[2] * dot(w, t)]), l = Math.hypot(wp[0], wp[1], wp[2]);
-    if (l > 0.2) v += Math.max(0, dot(wp, unit(frontOf(fr, t))) / l - 0.3) * l;
+  {
+    const k = dot(w, t), wp = [w[0] - t[0] * k, w[1] - t[1] * k, w[2] - t[2] * k], l = Math.hypot(wp[0], wp[1], wp[2]);
+    if (l > 0.2) {
+      const n0 = unit(frontOf(fr, t)), back = [-n0[0], -n0[1], -n0[2]];
+      const dk = -dot(fr.up, t), dn = [-fr.up[0] - t[0] * dk, -fr.up[1] - t[1] * dk, -fr.up[2] - t[2] * dk], dl = Math.hypot(dn[0], dn[1], dn[2]);
+      let best = dot(wp, back) / l;
+      if (dl > 0.35) {
+        const d = [dn[0] / dl, dn[1] / dl, dn[2] / dl], m = unit([back[0] + d[0], back[1] + d[1], back[2] + d[2]]);
+        best = Math.max(best, dot(wp, d) / l, dot(wp, m) / l);
+      }
+      v += Math.max(0, Math.cos(45 * RAD) - best) * l;
+    }
   }
   return v;
 }
