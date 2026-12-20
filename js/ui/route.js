@@ -1,6 +1,6 @@
-import { testWall } from "../core/wall.js?v=befe6f8b0a";
-import { GEN_VERSION, generate } from "../gen/generator.js?v=befe6f8b0a";
-import { LEVELS } from "../gen/levels.js?v=befe6f8b0a";
+import { testWall } from "../core/wall.js?v=170082cc3e";
+import { GEN_VERSION, generate } from "../gen/generator.js?v=170082cc3e";
+import { LEVELS } from "../gen/levels.js?v=170082cc3e";
 const angleName = (a) => a < 0 ? `slab ${a}\xB0` : a === 0 ? "\u5782\u76F4" : `\u5916\u50BE ${a}\xB0`;
 function wallOf(r) {
   if (r.kind === "level") {

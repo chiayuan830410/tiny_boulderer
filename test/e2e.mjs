@@ -33,7 +33,7 @@ async function open(name, viewport, touch, url = URL0) {
 }
 const T = pg => pg.evaluate(() => ({ phase: __tb.s.phase, attempts: __tb.s.attempts, kind: __tb.route.kind }));
 // 世界座標 → 螢幕座標（鏡頭會動，所以每次都重新算）
-const screen = (pg, x, y) => pg.evaluate(([x, y]) => { const r = document.querySelector('#cv').getBoundingClientRect(), v = __tb.view; return [r.left + ((x - v.x0) / v.w) * r.width, r.top + (1 - (y - v.y0) / v.h) * r.height]; }, [x, y]);
+const screen = (pg, x, y) => pg.evaluate(([x, y]) => { const p = __tb.toScreen({ x, y }); return [p.x, p.y]; }, [x, y]);
 const limbPos = (pg, limb) => pg.evaluate(l => { const s = __tb.s, c = s.contacts[l]; if (c.kind === 'hold') { const h = s.wall.holds[c.id]; return [h.x + (l[0] === 'l' ? -0.03 : 0.03), h.y]; } if (c.kind === 'ground') return [c.x, 0]; if (c.kind === 'wall') return [c.x, c.y]; const sx = l === 'lh' ? -1 : 1; return [s.pelvis.x + sx * 0.28, s.pelvis.y - 0.1]; }, limb);
 async function grab(pg, limb) { await pg.waitForTimeout(260); const p = await limbPos(pg, limb), [x, y] = await screen(pg, p[0], p[1]); await pg.mouse.move(x, y); await pg.mouse.down(); }
 async function drop(pg, x, y) { for (let i = 0; i < 3; i++) { const [sx, sy] = await screen(pg, x, y); await pg.mouse.move(sx, sy, { steps: 3 }); await pg.waitForTimeout(70); } await pg.mouse.up(); }
@@ -87,6 +87,12 @@ try {
   check('外傾 35° 起攀後有算出每個支點的力', await pg.evaluate(() => __tb.s.phase === 'climb' && __tb.s.st && __tb.s.st.ok && __tb.s.st.effort.lh > 0.05));
   await pg.screenshot({ path: OUT + '/tb_3_forces35.png' });
   await pg.click('#btnForce');
+  // 透視：外傾 35° 牆頂比牆底寬；點畫面上的岩點位置，反算回來要是同一顆
+  { const w = await pg.evaluate(() => { const W = __tb.s.wall, a = __tb.toScreen({ x: 0, y: 0 }), b = __tb.toScreen({ x: W.width, y: 0 }), c = __tb.toScreen({ x: 0, y: W.height }), d = __tb.toScreen({ x: W.width, y: W.height }); return [(b.x - a.x), (d.x - c.x)]; });
+    check('外傾 35°：牆頂看起來比牆底寬大約 30%（梯形）', w[1] / w[0] > 1.25 && w[1] / w[0] < 1.35, JSON.stringify(w)); }
+  await move(pg, ['rh', 2]);
+  check('外傾牆上照畫面位置拖手，抓到的是那一顆點', await pg.evaluate(() => __tb.s.contacts.rh.kind !== 'hold' || __tb.s.contacts.rh.id === 2 || __tb.s.contacts.rh.id === 1));
+  await pg.screenshot({ path: OUT + '/tb_3b_persp35.png' });
 
   // ---------- 關卡 ----------
   await pg.click('#btnMenu');

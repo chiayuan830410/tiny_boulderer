@@ -1,5 +1,5 @@
-import { generate } from "./generator.js?v=befe6f8b0a";
-import { findPath, simulate } from "./solver.js?v=befe6f8b0a";
+import { generate } from "./generator.js?v=170082cc3e";
+import { findPath, simulate } from "./solver.js?v=170082cc3e";
 const GRADE_PEAKS = [8, 16, 26, 38, 52, 68, 88];
 const MAX_GRADE = 6;
 function gradeOf(t) {

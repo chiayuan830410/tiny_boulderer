@@ -6,6 +6,7 @@ import { CROUCH_T, SNAP, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bod
 import { LEVELS } from './gen/levels.js';
 import { searchRoute } from './gen/grade.js';
 import { GROUND_M, PPM, Renderer, View } from './render/draw.js';
+import { flatBounds, project, unproject } from './render/persp.js';
 import { setSound, sfx, unlockAudio } from './ui/audio.js';
 import { Best, better, load, store } from './ui/storage.js';
 import { Route, angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from './ui/route.js';
@@ -38,7 +39,7 @@ function layout(): void {
   if (!w || !h) return;
   phone = w < 560;
   document.body.classList.toggle('phone', phone);
-  const wallH = Math.min(s.wall.height, 4.5) + GROUND_M + 0.05;
+  const wallH = Math.min(flatBounds(s.wall).top, 4.7) + GROUND_M + 0.05;
   scale = clamp(phone ? Math.round(w / (2.7 * PPM)) : Math.floor(h / (wallH * PPM)), 1, 6);
   cv.width = Math.ceil(w / scale); cv.height = Math.ceil(h / scale);
   cv.style.width = cv.width * scale + 'px'; cv.style.height = cv.height * scale + 'px';
@@ -47,11 +48,12 @@ function layout(): void {
   const t = camTarget(); view.x0 = t.x; view.y0 = t.y;
 }
 function camTarget(): Vec {
-  const wall = s.wall;
-  let fx = s.pelvis.x, fy = s.pelvis.y + 0.35;
-  if (s.drag) { fx += (s.drag.target.x - fx) * 0.25; fy += (s.drag.target.y - fy) * 0.25; }
-  const x = view.w >= wall.width ? (wall.width - view.w) / 2 : clamp(fx - view.w / 2, -0.15, wall.width - view.w + 0.15);
-  const y = view.h >= wall.height + GROUND_M ? -GROUND_M : clamp(fy - view.h * 0.42, -GROUND_M, wall.height - view.h + 0.1);
+  // 都用畫面上的位置算（牆有透視時，牆頂會比較寬或比較窄）
+  const wall = s.wall, fb = flatBounds(wall), width = fb.x1 - fb.x0;
+  let f = project(wall, { x: s.pelvis.x, y: s.pelvis.y + 0.35 });
+  if (s.drag) { const t = project(wall, s.drag.target); f = { x: f.x + (t.x - f.x) * 0.25, y: f.y + (t.y - f.y) * 0.25 }; }
+  const x = view.w >= width ? fb.x0 + (width - view.w) / 2 : clamp(f.x - view.w / 2, fb.x0 - 0.15, fb.x1 - view.w + 0.15);
+  const y = view.h >= fb.top + GROUND_M ? -GROUND_M : clamp(f.y - view.h * 0.42, -GROUND_M, fb.top - view.h + 0.1);
   return { x, y };
 }
 window.addEventListener('resize', layout);
@@ -74,7 +76,12 @@ function restart(): void { startRoute(route, true); }
 // ---------- 輸入 ----------
 function toWorld(e: { clientX: number; clientY: number }): Vec {
   const r = cv.getBoundingClientRect();
-  return { x: view.x0 + ((e.clientX - r.left) / r.width) * view.w, y: view.y0 + (1 - (e.clientY - r.top) / r.height) * view.h };
+  return unproject(s.wall, { x: view.x0 + ((e.clientX - r.left) / r.width) * view.w, y: view.y0 + (1 - (e.clientY - r.top) / r.height) * view.h }); // 反算透視
+}
+/** 牆面上的位置 → 螢幕上的位置（測試用） */
+function toScreen(p: Vec): Vec {
+  const r = cv.getBoundingClientRect(), f = project(s.wall, p);
+  return { x: r.left + ((f.x - view.x0) / view.w) * r.width, y: r.top + (1 - (f.y - view.y0) / view.h) * r.height };
 }
 const capture = (e: PointerEvent): void => { try { cv.setPointerCapture(e.pointerId); } catch { /* 沒抓到也沒關係 */ } };
 const pickRadius = (): number => (phone ? 0.24 : 0.17);
@@ -262,7 +269,7 @@ function drawLoupe(): void {
   const size = loupe.clientWidth || 132, R = Math.max(12, Math.round(size / (scale * 2)));
   if (loupe.width !== R) { loupe.width = R; loupe.height = R; }
   lctx.imageSmoothingEnabled = false;
-  const tx = Math.round((s.drag.target.x - view.x0) * PPM), ty = cv.height - Math.round((s.drag.target.y - view.y0) * PPM);
+  const ft = project(s.wall, s.drag.target), tx = Math.round((ft.x - view.x0) * PPM), ty = cv.height - Math.round((ft.y - view.y0) * PPM);
   lctx.fillStyle = '#1b1f2a'; lctx.fillRect(0, 0, R, R);
   lctx.drawImage(cv, tx - (R >> 1), ty - (R >> 1), R, R, 0, 0, R, R);
   const c = R >> 1;
@@ -299,4 +306,4 @@ if (linked) { challenge = linked.challenge; startRoute(linked.route, true); } el
 requestAnimationFrame(frame);
 
 // 給測試用
-(window as unknown as { __tb: unknown }).__tb = { get s() { return s; }, get view() { return view; }, get route() { return route; }, get scale() { return scale; }, save, startRoute };
+(window as unknown as { __tb: unknown }).__tb = { get s() { return s; }, get view() { return view; }, get route() { return route; }, get scale() { return scale; }, save, startRoute, toScreen };

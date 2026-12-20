@@ -1,6 +1,7 @@
-import { isHand } from "../core/types.js?v=befe6f8b0a";
-import { limbSide, twoBone } from "../core/body.js?v=befe6f8b0a";
-import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=befe6f8b0a";
+import { isHand } from "../core/types.js?v=170082cc3e";
+import { limbSide, twoBone } from "../core/body.js?v=170082cc3e";
+import { flatBounds, project, zoomAt } from "./persp.js?v=170082cc3e";
+import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=170082cc3e";
 const PPM = 48;
 const GROUND_M = 0.25;
 const C = {
@@ -114,29 +115,52 @@ class Renderer {
     const r = this.rows(h);
     return { w: r[0].length, h: r.length };
   }
-  /** 整面牆的底圖（牆面 + 岩點），只在換牆時重畫。圖的左上角 = 牆面的左上角 */
+  /**
+   * 整面牆的底圖（牆面 + 岩點），只在換牆時重畫。牆有傾斜時照透視畫成梯形（SPEC 第 20 節）。
+   * 回傳的圖涵蓋畫面座標 x0～x1、0～top（公尺）。
+   */
   wallImage(wall) {
-    if (this.bg && this.bgWall === wall) return this.bg;
-    const W = Math.round(wall.width * PPM), H = Math.round(wall.height * PPM);
+    const fb = flatBounds(wall);
+    if (this.bg && this.bgWall === wall) return { cv: this.bg, x0: fb.x0, top: fb.top };
+    const W = Math.ceil((fb.x1 - fb.x0) * PPM) + 2, H = Math.ceil(fb.top * PPM) + 1;
     const cv = document.createElement("canvas");
     cv.width = W;
     cv.height = H;
     const g = cv.getContext("2d");
+    const X = (x) => Math.round((x - fb.x0) * PPM), Y = (y) => H - Math.round(y * PPM);
+    const P = (x, y) => {
+      const f = project(wall, { x, y });
+      return [X(f.x), Y(f.y)];
+    };
     const a = wall.angle;
+    const tone = a < 0 ? ["#d9c7a3", "#c9b48c", "#b39c74", "#bfa880"] : a === 0 ? [C.wall, C.wallDark, C.seam, C.nut] : a <= 20 ? ["#bda67f", "#ad966d", "#98825c", "#a38c64"] : ["#a8916b", "#98815b", "#836e4c", "#8e7854"];
+    const stepY = 1 / PPM / 2;
+    for (let y = 0; y <= wall.height; y += stepY) {
+      const [xl, yy] = P(0, y), [xr] = P(wall.width, y);
+      this.rect(g, xl, yy, xr - xl, 1, tone[0]);
+    }
+    const panel = 1.25;
+    for (let x = 0; x <= wall.width + 1e-6; x += panel) {
+      const [x0, y0] = P(x, 0), [x1, y1] = P(x, wall.height);
+      this.line(g, x0, y0 - 1, x1, y1, 1, tone[2]);
+      this.line(g, x0 + 1, y0 - 1, x1 + 1, y1, 1, tone[1]);
+    }
+    for (let y = wall.height - panel; y > 0; y -= panel) {
+      const [xl, yy] = P(0, y), [xr] = P(wall.width, y);
+      this.rect(g, xl, yy, xr - xl, 1, tone[2]);
+    }
+    for (let y = 0.125; y < wall.height; y += 0.25) for (let x = 0.125; x < wall.width; x += 0.25) {
+      const [px, py] = P(x, y);
+      this.rect(g, px, py, 1, 1, tone[3]);
+    }
     {
-      const tone = a < 0 ? ["#d9c7a3", "#c9b48c", "#b39c74", "#bfa880"] : a === 0 ? [C.wall, C.wallDark, C.seam, C.nut] : a <= 20 ? ["#bda67f", "#ad966d", "#98825c", "#a38c64"] : ["#a8916b", "#98815b", "#836e4c", "#8e7854"];
-      this.rect(g, 0, 0, W, H, tone[0]);
-      const panel = Math.round(1.25 * PPM);
-      for (let x = 0; x <= W; x += panel) {
-        this.rect(g, x, 0, 1, H, tone[2]);
-        this.rect(g, x + 1, 0, 1, H, tone[1]);
-      }
-      for (let y = H - panel; y > 0; y -= panel) this.rect(g, 0, y, W, 1, tone[2]);
-      for (let y = 6; y < H; y += 12) for (let x = 6; x < W; x += 12) this.rect(g, x, y, 1, 1, tone[3]);
+      const [x0, y0] = P(0, 0), [x1, y1] = P(0, wall.height), [x2, y2] = P(wall.width, 0), [x3, y3] = P(wall.width, wall.height);
+      this.line(g, x0 - 1, y0 - 1, x1 - 1, y1, 2, "#1a1d27");
+      this.line(g, x2, y2 - 1, x3, y3, 2, "#1a1d27");
     }
     const pal = PALETTES[(wall.color ?? 0) % PALETTES.length];
     for (const hd of wall.holds) {
-      const x = Math.round(hd.x * PPM), y = H - Math.round(hd.y * PPM), b = this.box(hd);
+      const [x, y] = P(hd.x, hd.y), b = this.box(hd);
       this.sprite(g, this.rows(hd), x, y, pal);
       if (hd.start) {
         const tx = x + Math.ceil(b.w / 2) + 1, ty = y + Math.floor(b.h / 2);
@@ -146,14 +170,14 @@ class Renderer {
         }
       }
       if (hd.top) {
-        const ty = y - Math.floor(b.h / 2) - 9;
+        const ty = Math.max(1, y - Math.floor(b.h / 2) - 9);
         this.rect(g, x - 7, ty - 1, 15, 7, "#d22b2b");
         this.text(g, "TOP", x - 5, ty, "#fff");
       }
     }
     this.bg = cv;
     this.bgWall = wall;
-    return cv;
+    return { cv, x0: fb.x0, top: fb.top };
   }
   pumpColor(p) {
     const t = Math.min(1, p / 100), mix = (a, b) => Math.round(a + (b - a) * t);
@@ -162,22 +186,23 @@ class Renderer {
   draw(s, v, t, bodyGrab, showForces = false) {
     const g = this.ctx, bw = g.canvas.width, bh = g.canvas.height, wall = s.wall;
     const px = (x) => Math.round((x - v.x0) * PPM), py = (y) => bh - Math.round((y - v.y0) * PPM);
-    const P = (p) => [px(p.x), py(p.y)];
+    const P = (p) => {
+      const f = project(wall, p);
+      return [px(f.x), py(f.y)];
+    };
     {
       this.rect(g, 0, 0, bw, bh, C.gym);
       for (let x = (-Math.round(v.x0 * PPM) % 24 + 24) % 24; x < bw; x += 24) this.rect(g, x, 0, 1, bh, C.gymLine);
     }
-    const img = this.wallImage(wall), edge = "#1a1d27";
-    g.drawImage(img, px(0), py(wall.height));
-    this.rect(g, px(0) - 2, py(wall.height), 2, img.height, edge);
-    this.rect(g, px(wall.width), py(wall.height), 2, img.height, edge);
+    const img = this.wallImage(wall);
+    g.drawImage(img.cv, px(img.x0), py(img.top) - 1);
     const gy = py(0);
     if (gy < bh) {
       this.rect(g, 0, gy, bw, bh - gy, C.mat);
       this.rect(g, 0, gy, bw, 2, C.matTop);
     }
     const outline = (h, col, pad) => {
-      const b = this.box(h), x = px(h.x) - Math.floor(b.w / 2) - pad, y = py(h.y) - Math.floor(b.h / 2) - pad, w = b.w + pad * 2, hh = b.h + pad * 2;
+      const b = this.box(h), [hx0, hy0] = P(h), x = hx0 - Math.floor(b.w / 2) - pad, y = hy0 - Math.floor(b.h / 2) - pad, w = b.w + pad * 2, hh = b.h + pad * 2;
       g.fillStyle = col;
       g.fillRect(x, y, w, 1);
       g.fillRect(x, y + hh - 1, w, 1);
@@ -190,7 +215,7 @@ class Renderer {
       const near = nearestHold(s, limb, s.drag.target);
       if (near) outline(near, canReach(s, limb, { x: near.x + limbSide(limb) * 0.03, y: near.y }) ? "#37e0ff" : "#ff4040", 3);
       if (isHand(limb) && s.phase === "climb") {
-        const z = shakeZone(s, limb), [zx, zy] = P(z), r = Math.round(SHAKE_R * PPM);
+        const z = shakeZone(s, limb), [zx, zy] = P(z), r = Math.round(SHAKE_R * PPM * zoomAt(wall, z.y));
         const inside = Math.hypot(s.drag.target.x - z.x, s.drag.target.y - z.y) <= SHAKE_R;
         g.fillStyle = inside ? "#37e0ff" : "#ffffff";
         for (let a = 0; a < 24; a += inside ? 1 : 2) {

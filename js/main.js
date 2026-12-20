@@ -1,13 +1,14 @@
-import { LIMBS } from "./core/types.js?v=befe6f8b0a";
-import { dist } from "./core/body.js?v=befe6f8b0a";
-import { ANGLES } from "./core/wall.js?v=befe6f8b0a";
-import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bodyJoints, canPick, dragTo, endDrag, handOnHold, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=befe6f8b0a";
-import { LEVELS } from "./gen/levels.js?v=befe6f8b0a";
-import { searchRoute } from "./gen/grade.js?v=befe6f8b0a";
-import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=befe6f8b0a";
-import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=befe6f8b0a";
-import { better, load, store } from "./ui/storage.js?v=befe6f8b0a";
-import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=befe6f8b0a";
+import { LIMBS } from "./core/types.js?v=170082cc3e";
+import { dist } from "./core/body.js?v=170082cc3e";
+import { ANGLES } from "./core/wall.js?v=170082cc3e";
+import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bodyJoints, canPick, dragTo, endDrag, handOnHold, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=170082cc3e";
+import { LEVELS } from "./gen/levels.js?v=170082cc3e";
+import { searchRoute } from "./gen/grade.js?v=170082cc3e";
+import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=170082cc3e";
+import { flatBounds, project, unproject } from "./render/persp.js?v=170082cc3e";
+import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=170082cc3e";
+import { better, load, store } from "./ui/storage.js?v=170082cc3e";
+import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=170082cc3e";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage"), loupe = $("loupe");
 const ctx = cv.getContext("2d"), lctx = loupe.getContext("2d");
@@ -35,7 +36,7 @@ function layout() {
   if (!w || !h) return;
   phone = w < 560;
   document.body.classList.toggle("phone", phone);
-  const wallH = Math.min(s.wall.height, 4.5) + GROUND_M + 0.05;
+  const wallH = Math.min(flatBounds(s.wall).top, 4.7) + GROUND_M + 0.05;
   scale = clamp(phone ? Math.round(w / (2.7 * PPM)) : Math.floor(h / (wallH * PPM)), 1, 6);
   cv.width = Math.ceil(w / scale);
   cv.height = Math.ceil(h / scale);
@@ -49,14 +50,14 @@ function layout() {
   view.y0 = t.y;
 }
 function camTarget() {
-  const wall = s.wall;
-  let fx = s.pelvis.x, fy = s.pelvis.y + 0.35;
+  const wall = s.wall, fb = flatBounds(wall), width = fb.x1 - fb.x0;
+  let f = project(wall, { x: s.pelvis.x, y: s.pelvis.y + 0.35 });
   if (s.drag) {
-    fx += (s.drag.target.x - fx) * 0.25;
-    fy += (s.drag.target.y - fy) * 0.25;
+    const t = project(wall, s.drag.target);
+    f = { x: f.x + (t.x - f.x) * 0.25, y: f.y + (t.y - f.y) * 0.25 };
   }
-  const x = view.w >= wall.width ? (wall.width - view.w) / 2 : clamp(fx - view.w / 2, -0.15, wall.width - view.w + 0.15);
-  const y = view.h >= wall.height + GROUND_M ? -GROUND_M : clamp(fy - view.h * 0.42, -GROUND_M, wall.height - view.h + 0.1);
+  const x = view.w >= width ? fb.x0 + (width - view.w) / 2 : clamp(f.x - view.w / 2, fb.x0 - 0.15, fb.x1 - view.w + 0.15);
+  const y = view.h >= fb.top + GROUND_M ? -GROUND_M : clamp(f.y - view.h * 0.42, -GROUND_M, fb.top - view.h + 0.1);
   return { x, y };
 }
 window.addEventListener("resize", layout);
@@ -81,7 +82,11 @@ function restart() {
 }
 function toWorld(e) {
   const r = cv.getBoundingClientRect();
-  return { x: view.x0 + (e.clientX - r.left) / r.width * view.w, y: view.y0 + (1 - (e.clientY - r.top) / r.height) * view.h };
+  return unproject(s.wall, { x: view.x0 + (e.clientX - r.left) / r.width * view.w, y: view.y0 + (1 - (e.clientY - r.top) / r.height) * view.h });
+}
+function toScreen(p) {
+  const r = cv.getBoundingClientRect(), f = project(s.wall, p);
+  return { x: r.left + (f.x - view.x0) / view.w * r.width, y: r.top + (1 - (f.y - view.y0) / view.h) * r.height };
 }
 const capture = (e) => {
   try {
@@ -331,7 +336,7 @@ function drawLoupe() {
     loupe.height = R;
   }
   lctx.imageSmoothingEnabled = false;
-  const tx = Math.round((s.drag.target.x - view.x0) * PPM), ty = cv.height - Math.round((s.drag.target.y - view.y0) * PPM);
+  const ft = project(s.wall, s.drag.target), tx = Math.round((ft.x - view.x0) * PPM), ty = cv.height - Math.round((ft.y - view.y0) * PPM);
   lctx.fillStyle = "#1b1f2a";
   lctx.fillRect(0, 0, R, R);
   lctx.drawImage(cv, tx - (R >> 1), ty - (R >> 1), R, R, 0, 0, R, R);
@@ -387,5 +392,5 @@ window.__tb = { get s() {
   return route;
 }, get scale() {
   return scale;
-}, save, startRoute };
+}, save, startRoute, toScreen };
 //# sourceMappingURL=main.js.map

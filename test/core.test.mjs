@@ -233,3 +233,17 @@ test('21 關：三種角度各 7 關，每一關求解器都爬得完，算出�
     assert.equal(gradeOf(simulate(w, path)), l.grade, `第 ${i + 1} 關的級數`);
   });
 });
+
+// ---------- 透視（SPEC 第 20 節） ----------
+import { project, unproject, zoomAt } from '../js/render/persp.js';
+test('透視：垂直牆不變；外傾上寬下窄、slab 上窄下寬；畫面位置反算回牆面位置是同一點', () => {
+  const wall = a => ({ width: 4, height: 4.5, angle: a, holds: [] });
+  assert.deepEqual(project(wall(0), { x: 1, y: 3 }), { x: 1, y: 3 });
+  assert.ok(Math.abs(zoomAt(wall(35), 4.5) - 1.30) < 0.01 && Math.abs(zoomAt(wall(20), 4.5) - 1.16) < 0.01 && zoomAt(wall(-10), 4.5) < 0.95);
+  assert.equal(zoomAt(wall(35), 0), 1);
+  for (const a of [-10, 20, 35]) for (const p of [{ x: 0.3, y: 0.2 }, { x: 2, y: 2.4 }, { x: 3.7, y: 4.4 }]) {
+    const q = unproject(wall(a), project(wall(a), p));
+    assert.ok(Math.abs(q.x - p.x) < 1e-9 && Math.abs(q.y - p.y) < 1e-9);
+  }
+  assert.ok(project(wall(35), { x: 0, y: 4.5 }).x < 0 && project(wall(-10), { x: 0, y: 4.5 }).x > 0);
+});

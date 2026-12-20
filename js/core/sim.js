@@ -1,6 +1,6 @@
-import { LIMBS, isHand } from "./types.js?v=befe6f8b0a";
-import { ARM, LEG, autoPelvis, autoTarget, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=befe6f8b0a";
-import { COM_UP, solveStatics } from "./statics.js?v=befe6f8b0a";
+import { LIMBS, isHand } from "./types.js?v=170082cc3e";
+import { ARM, LEG, autoPelvis, autoTarget, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=170082cc3e";
+import { COM_UP, solveStatics } from "./statics.js?v=170082cc3e";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;
