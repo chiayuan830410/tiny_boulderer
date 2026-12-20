@@ -1,6 +1,6 @@
-import { isHand } from "../core/types.js?v=d2f3352d19";
-import { jointsOf, limbSide, twoBone } from "../core/body.js?v=d2f3352d19";
-import { SHAKE_R, attached, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=d2f3352d19";
+import { isHand } from "../core/types.js?v=f4072fe789";
+import { limbSide, twoBone } from "../core/body.js?v=f4072fe789";
+import { SHAKE_R, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=f4072fe789";
 const PPM = 48;
 const GROUND_PX = 12;
 const C = {
@@ -172,7 +172,7 @@ class Renderer {
         }
       }
     }
-    const pts = attached(s), j = jointsOf(s.pelvis, pts);
+    const j = bodyJoints(s);
     const ends = { lh: limbEnd(s, "lh", t), rh: limbEnd(s, "rh", t), lf: limbEnd(s, "lf", t), rf: limbEnd(s, "rf", t) };
     for (const l of ["lf", "rf"]) {
       const k = twoBone(j[l], ends[l], 0.43, 0.42, limbSide(l));
@@ -199,6 +199,14 @@ class Renderer {
       const cx = Math.round((px + nx) / 2), cy = Math.round((py + ny) / 2), col = bodyGrab ? "#37e0ff" : "#ffffff";
       this.rect(g, cx - 3, cy, 7, 1, col);
       this.rect(g, cx, cy - 3, 1, 7, col);
+    }
+    if (s.landT >= 0 && s.landT < 0.5) {
+      const k = s.landT / 0.5, gy = this.py(s, 0);
+      g.fillStyle = k < 0.6 ? "#ffffff" : "#c9d6e6";
+      for (let i = 0; i < 10; i++) {
+        const sd = i % 2 ? 1 : -1, sp = 0.25 + i * 0.37 % 0.5;
+        g.fillRect(this.px(v, s.pelvis.x + sd * (0.2 + sp * k)), gy - 1 - Math.round(Math.sin(k * Math.PI) * (2 + i % 4 * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1);
+      }
     }
     if (s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) {
       const [tx, ty] = P(s.drag.target);

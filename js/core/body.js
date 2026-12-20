@@ -1,4 +1,4 @@
-import { isHand } from "./types.js?v=d2f3352d19";
+import { isHand } from "./types.js?v=f4072fe789";
 const TORSO = 0.5;
 const SHOULDER_HALF = 0.18;
 const HIP_HALF = 0.1;
@@ -26,8 +26,8 @@ function leanOf(pelvis, pts) {
   if (!m || m.y < pelvis.y + 0.2) return 0;
   return clamp(Math.atan2(m.x - pelvis.x, m.y - pelvis.y) * 0.5, -0.45, 0.45);
 }
-function jointsOf(pelvis, pts) {
-  const lean = leanOf(pelvis, pts);
+function jointsOf(pelvis, pts, tilt) {
+  const lean = tilt ?? leanOf(pelvis, pts);
   const ux = Math.sin(lean), uy = Math.cos(lean);
   const px = uy, py = -ux;
   const neck = { x: pelvis.x + ux * TORSO, y: pelvis.y + uy * TORSO };

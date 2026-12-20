@@ -1,8 +1,8 @@
-import { LIMBS } from "./core/types.js?v=d2f3352d19";
-import { dist, jointsOf } from "./core/body.js?v=d2f3352d19";
-import { testWall } from "./core/wall.js?v=d2f3352d19";
-import { TOP_HOLD_SECONDS, attached, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=d2f3352d19";
-import { GROUND_PX, PPM, Renderer } from "./render/draw.js?v=d2f3352d19";
+import { LIMBS } from "./core/types.js?v=f4072fe789";
+import { dist } from "./core/body.js?v=f4072fe789";
+import { testWall } from "./core/wall.js?v=f4072fe789";
+import { TOP_HOLD_SECONDS, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=f4072fe789";
+import { GROUND_PX, PPM, Renderer } from "./render/draw.js?v=f4072fe789";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage");
 const ctx = cv.getContext("2d");
@@ -58,7 +58,7 @@ cv.addEventListener("pointerdown", (e) => {
     return;
   }
   if (s.mode === "manual") {
-    const j = jointsOf(s.pelvis, attached(s)), mid = { x: (s.pelvis.x + j.neck.x) / 2, y: (s.pelvis.y + j.neck.y) / 2 };
+    const j = bodyJoints(s), mid = { x: (s.pelvis.x + j.neck.x) / 2, y: (s.pelvis.y + j.neck.y) / 2 };
     if (dist(mid, p) < 0.35) {
       bodyGrab = { dx: s.pelvis.x - p.x, dy: s.pelvis.y - p.y };
       cv.setPointerCapture(e.pointerId);
@@ -104,6 +104,7 @@ function hud() {
   let hint;
   if (now < flashUntil) hint = flash;
   else if (s.phase === "pre") hint = "\u628A\u96D9\u624B\u96D9\u8173\u62D6\u5230\u8CBC\u767D\u8272\u81A0\u5E36\u7684\u8D77\u6500\u9EDE\uFF0C\u5C31\u6703\u958B\u59CB\u8A08\u6642";
+  else if (s.phase === "falling" || s.phase === "fall") hint = s.fallReason;
   else if (s.topTimer > 0) hint = `\u7A69\u4F4F\uFF01${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} \u79D2`;
   else if (s.drag && (s.drag.limb === "lh" || s.drag.limb === "rh")) hint = "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u9032\u8EAB\u9AD4\u65C1\u7684\u865B\u7DDA\u5708 = \u7529\u624B";
   else if (s.drag) hint = "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230";
@@ -127,6 +128,8 @@ function frame(t) {
     now += STEP;
   }
   renderer.draw(s, view, now, !!bodyGrab);
+  const shake = s.landT >= 0 && s.landT < 0.18 ? Math.round(Math.sin(s.landT * 90) * 3 * (1 - s.landT / 0.18)) : 0;
+  cv.style.transform = shake ? `translateY(${shake}px)` : "";
   hud();
   requestAnimationFrame(frame);
 }

@@ -1,7 +1,7 @@
 // 畫面：低解析度畫布 + 整數倍放大 = 像素風。牆和岩點先畫成一張底圖，角色每一格用程式畫（SPEC 第 12、13.3 節）
 import { Hold, HoldType, Limb, Vec, isHand } from '../core/types.js';
-import { jointsOf, limbSide, twoBone } from '../core/body.js';
-import { SHAKE_R, State, attached, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from '../core/sim.js';
+import { limbSide, twoBone } from '../core/body.js';
+import { SHAKE_R, State, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from '../core/sim.js';
 
 export const PPM = 48;      // 1 公尺 = 48 像素
 export const GROUND_PX = 12;
@@ -139,7 +139,7 @@ export class Renderer {
     }
 
     // 角色
-    const pts = attached(s), j = jointsOf(s.pelvis, pts);
+    const j = bodyJoints(s);
     const ends: Record<Limb, Vec> = { lh: limbEnd(s, 'lh', t), rh: limbEnd(s, 'rh', t), lf: limbEnd(s, 'lf', t), rf: limbEnd(s, 'rf', t) };
     for (const l of ['lf', 'rf'] as const) {
       const k = twoBone(j[l], ends[l], 0.43, 0.42, limbSide(l));
@@ -163,6 +163,11 @@ export class Renderer {
     if (s.mode === 'manual' && (s.phase === 'pre' || s.phase === 'climb')) { // 手動模式：身體上的把手
       const cx = Math.round((px + nx) / 2), cy = Math.round((py + ny) / 2), col = bodyGrab ? '#37e0ff' : '#ffffff';
       this.rect(g, cx - 3, cy, 7, 1, col); this.rect(g, cx, cy - 3, 1, 7, col);
+    }
+    if (s.landT >= 0 && s.landT < 0.5) { // 落地揚起的粉塵
+      const k = s.landT / 0.5, gy = this.py(s, 0);
+      g.fillStyle = k < 0.6 ? '#ffffff' : '#c9d6e6';
+      for (let i = 0; i < 10; i++) { const sd = i % 2 ? 1 : -1, sp = 0.25 + (i * 0.37) % 0.5; g.fillRect(this.px(v, s.pelvis.x + sd * (0.2 + sp * k)), gy - 1 - Math.round(Math.sin(k * Math.PI) * (2 + (i % 4) * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1); }
     }
     if (s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) { // 拖到搆不到的地方：紅叉
       const [tx, ty] = P(s.drag.target);

@@ -34,8 +34,8 @@ export function leanOf(pelvis: Vec, pts: Points): number {
 export interface Joints { lh: Vec; rh: Vec; lf: Vec; rf: Vec; neck: Vec; head: Vec; lean: number }
 
 /** 由骨盆位置算出四個關節（兩肩、兩髖）和頭的位置 */
-export function jointsOf(pelvis: Vec, pts: Points): Joints {
-  const lean = leanOf(pelvis, pts);
+export function jointsOf(pelvis: Vec, pts: Points, tilt?: number): Joints {
+  const lean = tilt ?? leanOf(pelvis, pts);
   const ux = Math.sin(lean), uy = Math.cos(lean); // 軀幹方向
   const px = uy, py = -ux;                         // 往右的方向
   const neck = { x: pelvis.x + ux * TORSO, y: pelvis.y + uy * TORSO };

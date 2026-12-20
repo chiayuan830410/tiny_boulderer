@@ -16,7 +16,7 @@ const DRAG_RECOVER = 2;
 const STAMINA_PER_SEC = 0.5;
 const STAMINA_PER_MOVE = 1.2;
 
-export type Phase = 'pre' | 'climb' | 'top' | 'fall';
+export type Phase = 'pre' | 'climb' | 'top' | 'falling' | 'fall'; // falling = 掉落動畫中，fall = 動畫播完、顯示結束畫面
 export type Mode = 'auto' | 'manual';
 
 export interface Drag { limb: Limb; from: Contact; target: Vec }
@@ -36,6 +36,9 @@ export interface State {
   moves: number;
   fallReason: string;
   load: { lh: number; rh: number }; // 每隻手目前承受的體重比例（給畫面顯示用）
+  fallT: number;   // 掉落動畫播了幾秒
+  fallVy: number;  // 掉落速度（公尺／秒）
+  landT: number;   // 落地後過了幾秒；還沒落地是 -1
 }
 
 export function newState(wall: Wall, mode: Mode = 'auto', attempts = 0): State {
@@ -45,7 +48,7 @@ export function newState(wall: Wall, mode: Mode = 'auto', attempts = 0): State {
     contacts: { lh: { kind: 'free' }, rh: { kind: 'free' }, lf: { kind: 'ground', x: cx - 0.15 }, rf: { kind: 'ground', x: cx + 0.15 } },
     pelvis: { x: cx, y: 0.82 }, drag: null,
     pump: { lh: 0, rh: 0 }, stamina: 100, time: 0, topTimer: 0, attempts, moves: 0, fallReason: '',
-    load: { lh: 0, rh: 0 },
+    load: { lh: 0, rh: 0 }, fallT: 0, fallVy: 0, landT: -1,
   };
   s.pelvis = autoPelvis(attached(s)).p;
   return s;
@@ -184,13 +187,47 @@ function handLoads(s: State, pts: Points): { lh: number; rh: number } {
   return out;
 }
 
+const GRAVITY = 9.8;
+const LAND_Y = 0.78;      // 骨盆降到這個高度時腳碰到地墊
+const CROUCH_Y = 0.34;    // 蹲到最低時骨盆的高度
+export const RESULT_DELAY = 0.8; // 落地後多久出現結束畫面
+
 function fall(s: State, reason: string): void {
-  s.phase = 'fall';
+  s.phase = 'falling';
   s.fallReason = reason;
   s.drag = null;
+  for (const l of LIMBS) s.contacts[l] = { kind: 'free' };
+  s.fallT = 0; s.fallVy = 0; s.landT = -1;
+}
+
+/** 掉落動畫：自由落體 → 雙腳著地 → 屈膝蹲下緩衝（SPEC 13.5） */
+function stepFall(s: State, dt: number): void {
+  s.fallT += dt;
+  if (s.landT < 0) {
+    s.fallVy -= GRAVITY * dt;
+    s.pelvis.y += s.fallVy * dt;
+    if (s.pelvis.y <= LAND_Y) { s.pelvis.y = Math.min(s.pelvis.y, LAND_Y); s.landT = 0; }
+  } else {
+    s.landT += dt;
+    s.pelvis.y += (CROUCH_Y - s.pelvis.y) * Math.min(1, dt * 14);
+    if (s.landT >= RESULT_DELAY) s.phase = 'fall';
+  }
+}
+
+/** 掉落時身體的傾斜：空中微微晃，落地後回正 */
+export function tiltOf(s: State): number | undefined {
+  if (s.phase !== 'falling' && s.phase !== 'fall') return undefined;
+  return s.landT < 0 ? Math.sin(s.fallT * 9) * 0.18 : 0;
+}
+
+/** 目前的關節位置（掉落時用掉落的姿勢） */
+export function bodyJoints(s: State): ReturnType<typeof jointsOf> {
+  return jointsOf(s.pelvis, attached(s), tiltOf(s));
 }
 
 export function step(s: State, dt: number): void {
+  if (s.phase === 'falling') return stepFall(s, dt);
+  if (s.phase === 'fall') return;
   // 身體位置
   const pts = attached(s);
   if (s.mode === 'auto') {
@@ -238,7 +275,14 @@ export function limbEnd(s: State, limb: Limb, t = 0): Vec {
   if (s.drag && s.drag.limb === limb) return s.drag.target;
   const p = contactPos(s, limb, s.contacts[limb]);
   if (p) return p;
-  const j = jointsOf(s.pelvis, attached(s))[limb];
+  const j = bodyJoints(s)[limb];
+  if (s.phase === 'falling' || s.phase === 'fall') {
+    const sd = limbSide(limb);
+    if (!isHand(limb)) return { x: j.x + sd * (s.landT < 0 ? 0.12 : 0.24), y: Math.max(0, j.y - 0.74) }; // 腳：空中垂著，落地後踩在地墊上
+    const up = s.landT < 0 ? 1 : Math.max(0, 1 - s.landT * 5);                                          // 手：空中往上甩，落地後放下
+    const wob = s.landT < 0 ? Math.sin(t * 26 + sd) * 0.06 : 0;
+    return { x: j.x + sd * (0.22 + 0.1 * up) + wob, y: j.y + 0.45 * up - 0.5 * (1 - up) };
+  }
   const wob = s.phase === 'climb' && isHand(limb) ? Math.sin(t * 22) * 0.035 : 0;
   return { x: j.x + limbSide(limb) * 0.1 + wob, y: j.y - (isHand(limb) ? 0.6 : 0.8) };
 }

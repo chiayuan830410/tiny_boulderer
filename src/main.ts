@@ -1,8 +1,8 @@
 // 進入點：遊戲迴圈、輸入、上方資訊列（SPEC 第 4、13 節）
 import { LIMBS, Limb, Vec } from './core/types.js';
-import { dist, jointsOf } from './core/body.js';
+import { dist } from './core/body.js';
 import { testWall } from './core/wall.js';
-import { State, TOP_HOLD_SECONDS, attached, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from './core/sim.js';
+import { State, TOP_HOLD_SECONDS, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from './core/sim.js';
 import { GROUND_PX, PPM, Renderer, View } from './render/draw.js';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -57,7 +57,7 @@ cv.addEventListener('pointerdown', e => {
     return;
   }
   if (s.mode === 'manual') {
-    const j = jointsOf(s.pelvis, attached(s)), mid = { x: (s.pelvis.x + j.neck.x) / 2, y: (s.pelvis.y + j.neck.y) / 2 };
+    const j = bodyJoints(s), mid = { x: (s.pelvis.x + j.neck.x) / 2, y: (s.pelvis.y + j.neck.y) / 2 };
     if (dist(mid, p) < 0.35) { bodyGrab = { dx: s.pelvis.x - p.x, dy: s.pelvis.y - p.y }; cv.setPointerCapture(e.pointerId); }
   }
 });
@@ -91,6 +91,7 @@ function hud(): void {
   let hint: string;
   if (now < flashUntil) hint = flash;
   else if (s.phase === 'pre') hint = '把雙手雙腳拖到貼白色膠帶的起攀點，就會開始計時';
+  else if (s.phase === 'falling' || s.phase === 'fall') hint = s.fallReason;
   else if (s.topTimer > 0) hint = `穩住！${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} 秒`;
   else if (s.drag && (s.drag.limb === 'lh' || s.drag.limb === 'rh')) hint = '亮白框的點搆得到；放進身體旁的虛線圈 = 甩手';
   else if (s.drag) hint = '亮白框的點搆得到';
@@ -111,6 +112,9 @@ function frame(t: number): void {
   acc += Math.min(0.1, (t - last) / 1000); last = t;
   while (acc >= STEP) { step(s, STEP); acc -= STEP; now += STEP; }
   renderer.draw(s, view, now, !!bodyGrab);
+  // 落地瞬間畫面輕震
+  const shake = s.landT >= 0 && s.landT < 0.18 ? Math.round(Math.sin(s.landT * 90) * 3 * (1 - s.landT / 0.18)) : 0;
+  cv.style.transform = shake ? `translateY(${shake}px)` : '';
   hud();
   requestAnimationFrame(frame);
 }

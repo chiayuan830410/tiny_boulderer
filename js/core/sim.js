@@ -1,6 +1,6 @@
-import { LIMBS, isHand } from "./types.js?v=d2f3352d19";
-import { ARM, autoPelvis, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=d2f3352d19";
-import { HOLD_DIFF } from "./wall.js?v=d2f3352d19";
+import { LIMBS, isHand } from "./types.js?v=f4072fe789";
+import { ARM, autoPelvis, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=f4072fe789";
+import { HOLD_DIFF } from "./wall.js?v=f4072fe789";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.22;
@@ -27,7 +27,10 @@ function newState(wall, mode = "auto", attempts = 0) {
     attempts,
     moves: 0,
     fallReason: "",
-    load: { lh: 0, rh: 0 }
+    load: { lh: 0, rh: 0 },
+    fallT: 0,
+    fallVy: 0,
+    landT: -1
   };
   s.pelvis = autoPelvis(attached(s)).p;
   return s;
@@ -150,12 +153,44 @@ function handLoads(s, pts) {
   });
   return out;
 }
+const GRAVITY = 9.8;
+const LAND_Y = 0.78;
+const CROUCH_Y = 0.34;
+const RESULT_DELAY = 0.8;
 function fall(s, reason) {
-  s.phase = "fall";
+  s.phase = "falling";
   s.fallReason = reason;
   s.drag = null;
+  for (const l of LIMBS) s.contacts[l] = { kind: "free" };
+  s.fallT = 0;
+  s.fallVy = 0;
+  s.landT = -1;
+}
+function stepFall(s, dt) {
+  s.fallT += dt;
+  if (s.landT < 0) {
+    s.fallVy -= GRAVITY * dt;
+    s.pelvis.y += s.fallVy * dt;
+    if (s.pelvis.y <= LAND_Y) {
+      s.pelvis.y = Math.min(s.pelvis.y, LAND_Y);
+      s.landT = 0;
+    }
+  } else {
+    s.landT += dt;
+    s.pelvis.y += (CROUCH_Y - s.pelvis.y) * Math.min(1, dt * 14);
+    if (s.landT >= RESULT_DELAY) s.phase = "fall";
+  }
+}
+function tiltOf(s) {
+  if (s.phase !== "falling" && s.phase !== "fall") return void 0;
+  return s.landT < 0 ? Math.sin(s.fallT * 9) * 0.18 : 0;
+}
+function bodyJoints(s) {
+  return jointsOf(s.pelvis, attached(s), tiltOf(s));
 }
 function step(s, dt) {
+  if (s.phase === "falling") return stepFall(s, dt);
+  if (s.phase === "fall") return;
   const pts = attached(s);
   if (s.mode === "auto") {
     const withDrag = { ...pts };
@@ -203,16 +238,25 @@ function limbEnd(s, limb, t = 0) {
   if (s.drag && s.drag.limb === limb) return s.drag.target;
   const p = contactPos(s, limb, s.contacts[limb]);
   if (p) return p;
-  const j = jointsOf(s.pelvis, attached(s))[limb];
+  const j = bodyJoints(s)[limb];
+  if (s.phase === "falling" || s.phase === "fall") {
+    const sd = limbSide(limb);
+    if (!isHand(limb)) return { x: j.x + sd * (s.landT < 0 ? 0.12 : 0.24), y: Math.max(0, j.y - 0.74) };
+    const up = s.landT < 0 ? 1 : Math.max(0, 1 - s.landT * 5);
+    const wob2 = s.landT < 0 ? Math.sin(t * 26 + sd) * 0.06 : 0;
+    return { x: j.x + sd * (0.22 + 0.1 * up) + wob2, y: j.y + 0.45 * up - 0.5 * (1 - up) };
+  }
   const wob = s.phase === "climb" && isHand(limb) ? Math.sin(t * 22) * 0.035 : 0;
   return { x: j.x + limbSide(limb) * 0.1 + wob, y: j.y - (isHand(limb) ? 0.6 : 0.8) };
 }
 export {
+  RESULT_DELAY,
   SHAKE_R,
   SNAP,
   TOP_HOLD_SECONDS,
   attached,
   beginDrag,
+  bodyJoints,
   canPick,
   canReach,
   contactPos,
@@ -225,6 +269,7 @@ export {
   reachableHolds,
   setMode,
   shakeZone,
-  step
+  step,
+  tiltOf
 };
 //# sourceMappingURL=sim.js.map

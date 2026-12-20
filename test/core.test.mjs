@@ -7,6 +7,7 @@ import { autoPelvis } from '../js/core/body.js';
 
 const place = (s, limb, id) => { const h = s.wall.holds[id]; assert.ok(beginDrag(s, limb, h), `拿得起 ${limb}`); s.drag.target = { x: h.x, y: h.y }; endDrag(s); return s.contacts[limb].kind === 'hold' && s.contacts[limb].id === id; };
 const run = (s, sec) => { for (let i = 0; i < sec * 60 && s.phase === 'climb'; i++) step(s, 1 / 60); };
+const play = (s, sec) => { for (let i = 0; i < sec * 60; i++) step(s, 1 / 60); };
 const starts = w => ({ hands: w.holds.filter(h => h.start && h.type !== 'foot').map(h => h.id), feet: w.holds.filter(h => h.start && h.type === 'foot').map(h => h.id) });
 
 function startClimb(s) {
@@ -41,7 +42,28 @@ test('不動也會 pump；岩點越難漲越快；pump 爆了會脫手、雙手�
   assert.ok(s.pump.rh > s.pump.lh, '右手在 edge、左手在 jug，右手應該比較 pump');
   s.pump.lh = 99.99; s.pump.rh = 99.99; s.contacts.lf = { kind: 'free' }; s.contacts.rf = { kind: 'free' };
   run(s, 20);
+  assert.equal(s.phase, 'falling');
+});
+
+test('掉落動畫：自由落體、落地、之後才出現結束畫面；計時在脫手時停止', () => {
+  const s = newState(testWall());
+  startClimb(s);
+  s.contacts.lh = { kind: 'hold', id: 6 }; s.contacts.rh = { kind: 'hold', id: 6 }; s.contacts.lf = { kind: 'hold', id: 4 }; s.contacts.rf = { kind: 'hold', id: 4 };
+  play(s, 1);
+  const high = s.pelvis.y;
+  assert.ok(high > 2, '先爬到高處');
+  s.stamina = 0.001; run(s, 1);
+  assert.equal(s.phase, 'falling');
+  assert.ok(Object.values(s.contacts).every(c => c.kind === 'free'), '手腳全部離開岩點');
+  const t = s.time;
+  play(s, 0.3);
+  assert.ok(s.pelvis.y < high - 0.3 && s.landT < 0, '0.3 秒後還在空中往下掉');
+  play(s, 0.6);
+  assert.ok(s.landT >= 0 && s.phase === 'falling', '落地了，結束畫面還沒出現');
+  play(s, 1);
   assert.equal(s.phase, 'fall');
+  assert.ok(s.pelvis.y < 0.5 && s.pelvis.y > 0.2, '蹲在地墊上');
+  assert.equal(s.time, t);
 });
 
 test('甩手會回復 pump，另一隻手負擔變重', () => {
