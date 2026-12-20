@@ -1,8 +1,8 @@
-import { LIMBS } from "./core/types.js?v=f4072fe789";
-import { dist } from "./core/body.js?v=f4072fe789";
-import { testWall } from "./core/wall.js?v=f4072fe789";
-import { TOP_HOLD_SECONDS, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=f4072fe789";
-import { GROUND_PX, PPM, Renderer } from "./render/draw.js?v=f4072fe789";
+import { LIMBS } from "./core/types.js?v=be4b30b836";
+import { dist } from "./core/body.js?v=be4b30b836";
+import { testWall } from "./core/wall.js?v=be4b30b836";
+import { CROUCH_T, TOPPLE_T, TOP_HOLD_SECONDS, bail, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=be4b30b836";
+import { GROUND_PX, PPM, Renderer } from "./render/draw.js?v=be4b30b836";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage");
 const ctx = cv.getContext("2d");
@@ -85,7 +85,12 @@ const restart = () => {
   bodyGrab = null;
   layout();
 };
-$("btnRetry").addEventListener("click", restart);
+$("btnRetry").addEventListener("click", () => {
+  if (s.phase === "climb") {
+    bail(s);
+    bodyGrab = null;
+  } else if (s.phase !== "falling") restart();
+});
 $("btnAgain").addEventListener("click", restart);
 const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
 function bar(id, v, danger) {
@@ -106,8 +111,8 @@ function hud() {
   else if (s.phase === "pre") hint = "\u628A\u96D9\u624B\u96D9\u8173\u62D6\u5230\u8CBC\u767D\u8272\u81A0\u5E36\u7684\u8D77\u6500\u9EDE\uFF0C\u5C31\u6703\u958B\u59CB\u8A08\u6642";
   else if (s.phase === "falling" || s.phase === "fall") hint = s.fallReason;
   else if (s.topTimer > 0) hint = `\u7A69\u4F4F\uFF01${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} \u79D2`;
-  else if (s.drag && (s.drag.limb === "lh" || s.drag.limb === "rh")) hint = "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u9032\u8EAB\u9AD4\u65C1\u7684\u865B\u7DDA\u5708 = \u7529\u624B";
-  else if (s.drag) hint = "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230";
+  else if (s.drag && (s.drag.limb === "lh" || s.drag.limb === "rh")) hint = "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u9032\u8EAB\u9AD4\u65C1\u7684\u865B\u7DDA\u5708 = \u624B\u653E\u4E0B\u4F11\u606F\uFF1B\u653E\u5728\u7246\u9762\u4E0A = \u6490\u7246";
+  else if (s.drag) hint = s.phase === "climb" ? "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u5728\u7246\u9762\u4E0A = \u8E22\u7246\uFF0Fflag" : "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230";
   else hint = s.mode === "manual" ? "\u624B\u52D5\u6A21\u5F0F\uFF1A\u62D6\u8EAB\u9AD4\u4E0A\u7684\u5341\u5B57\u79FB\u52D5\u91CD\u5FC3\uFF0C\u518D\u4F38\u624B\u8173" : "\u96D9\u624B\u6293\u4F4F TOP \u9EDE\u7A69\u4F4F 3 \u79D2\u5C31\u5B8C\u6500";
   $("hint").textContent = hint;
   const over = s.phase === "top" || s.phase === "fall";
@@ -128,7 +133,8 @@ function frame(t) {
     now += STEP;
   }
   renderer.draw(s, view, now, !!bodyGrab);
-  const shake = s.landT >= 0 && s.landT < 0.18 ? Math.round(Math.sin(s.landT * 90) * 3 * (1 - s.landT / 0.18)) : 0;
+  const bump = (age, amp) => age >= 0 && age < 0.2 ? Math.sin(age * 90) * amp * (1 - age / 0.2) : 0;
+  const shake = s.landT < 0 ? 0 : Math.round(bump(s.landT, 3) + bump(s.landT - CROUCH_T - TOPPLE_T * 0.85, 5));
   cv.style.transform = shake ? `translateY(${shake}px)` : "";
   hud();
   requestAnimationFrame(frame);

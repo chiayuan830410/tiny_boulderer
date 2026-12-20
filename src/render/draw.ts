@@ -1,7 +1,7 @@
 // 畫面：低解析度畫布 + 整數倍放大 = 像素風。牆和岩點先畫成一張底圖，角色每一格用程式畫（SPEC 第 12、13.3 節）
 import { Hold, HoldType, Limb, Vec, isHand } from '../core/types.js';
 import { limbSide, twoBone } from '../core/body.js';
-import { SHAKE_R, State, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from '../core/sim.js';
+import { CROUCH_T, SHAKE_R, State, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from '../core/sim.js';
 
 export const PPM = 48;      // 1 公尺 = 48 像素
 export const GROUND_PX = 12;
@@ -139,13 +139,14 @@ export class Renderer {
     }
 
     // 角色
-    const j = bodyJoints(s);
+    const j = bodyJoints(s), gy0 = this.py(s, 0) - 1;
     const ends: Record<Limb, Vec> = { lh: limbEnd(s, 'lh', t), rh: limbEnd(s, 'rh', t), lf: limbEnd(s, 'lf', t), rf: limbEnd(s, 'rf', t) };
     for (const l of ['lf', 'rf'] as const) {
       const k = twoBone(j[l], ends[l], 0.43, 0.42, limbSide(l));
       const [ax, ay] = P(j[l]), [mx, my] = P(k.mid), [ex, ey] = P(k.end);
-      this.line(g, ax, ay, mx, my, 3, C.shorts); this.line(g, mx, my, ex, ey, 2, C.skin);
-      this.rect(g, ex - 1, ey - 1, 3, 2, C.shoe);
+      this.line(g, ax, ay, Math.min(mx, 9999), Math.min(my, gy0), 3, C.shorts); this.line(g, mx, Math.min(my, gy0), ex, Math.min(ey, gy0), 2, C.skin);
+      this.rect(g, ex - 1, Math.min(ey, gy0) - 1, 3, 2, C.shoe);
+      if (s.contacts[l].kind === 'wall' && !(s.drag && s.drag.limb === l)) { this.rect(g, ex - 2, ey + 1, 5, 1, '#8a7650'); } // 貼牆的腳：鞋底的擦痕
     }
     const [plx, ply] = P(j.lf), [prx, pry] = P(j.rf), [slx, sly] = P(j.lh), [srx, sry] = P(j.rh), [px, py] = P(s.pelvis), [nx, ny] = P(j.neck);
     this.line(g, px, py, nx, ny, 5, C.shirt);
@@ -156,6 +157,7 @@ export class Renderer {
       const [ax, ay] = P(j[l]), [mx, my] = P(k.mid), [ex, ey] = P(k.end);
       this.line(g, ax, ay, mx, my, 2, C.skin); this.line(g, mx, my, ex, ey, 2, this.pumpColor(s.pump[l]));
       this.rect(g, ex - 1, ey - 1, 2, 2, C.chalk);
+      if (s.contacts[l].kind === 'wall' && !(s.drag && s.drag.limb === l)) { this.rect(g, ex - 2, ey - 2, 1, 1, C.chalk); this.rect(g, ex + 1, ey - 2, 1, 1, C.chalk); this.rect(g, ex - 2, ey + 1, 1, 1, C.chalk); this.rect(g, ex + 1, ey + 1, 1, 1, C.chalk); } // 貼牆的手：粉印
     }
     const [hx, hy] = P(j.head);
     this.rect(g, nx - 1, ny - 2, 2, 3, C.skin);
@@ -164,11 +166,14 @@ export class Renderer {
       const cx = Math.round((px + nx) / 2), cy = Math.round((py + ny) / 2), col = bodyGrab ? '#37e0ff' : '#ffffff';
       this.rect(g, cx - 3, cy, 7, 1, col); this.rect(g, cx, cy - 3, 1, 7, col);
     }
-    if (s.landT >= 0 && s.landT < 0.5) { // 落地揚起的粉塵
-      const k = s.landT / 0.5, gy = this.py(s, 0);
+    // 粉塵：腳著地一次、背著地再一次
+    const dust = (age: number, cx: number, spread: number, n: number): void => {
+      if (age < 0 || age >= 0.5) return;
+      const k = age / 0.5, gy = this.py(s, 0);
       g.fillStyle = k < 0.6 ? '#ffffff' : '#c9d6e6';
-      for (let i = 0; i < 10; i++) { const sd = i % 2 ? 1 : -1, sp = 0.25 + (i * 0.37) % 0.5; g.fillRect(this.px(v, s.pelvis.x + sd * (0.2 + sp * k)), gy - 1 - Math.round(Math.sin(k * Math.PI) * (2 + (i % 4) * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1); }
-    }
+      for (let i = 0; i < n; i++) { const sd = i % 2 ? 1 : -1, sp = 0.25 + (i * 0.37) % 0.5; g.fillRect(this.px(v, cx + sd * (spread + sp * k)), gy - 1 - Math.round(Math.sin(k * Math.PI) * (2 + (i % 4) * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1); }
+    };
+    if (s.landT >= 0) { dust(s.landT, s.landX, 0.2, 10); dust(s.landT - CROUCH_T - TOPPLE_T * 0.85, (s.pelvis.x + j.neck.x) / 2, 0.35, 16); }
     if (s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) { // 拖到搆不到的地方：紅叉
       const [tx, ty] = P(s.drag.target);
       for (let i = -2; i <= 2; i++) { this.rect(g, tx + i, ty + i, 1, 1, '#ff4040'); this.rect(g, tx + i, ty - i, 1, 1, '#ff4040'); }

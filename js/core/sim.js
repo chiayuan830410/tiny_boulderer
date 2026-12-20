@@ -1,10 +1,12 @@
-import { LIMBS, isHand } from "./types.js?v=f4072fe789";
-import { ARM, autoPelvis, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=f4072fe789";
-import { HOLD_DIFF } from "./wall.js?v=f4072fe789";
+import { LIMBS, isHand } from "./types.js?v=be4b30b836";
+import { ARM, autoPelvis, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=be4b30b836";
+import { HOLD_DIFF } from "./wall.js?v=be4b30b836";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
-const SHAKE_R = 0.22;
+const SHAKE_R = 0.36;
 const SHARE_BY_FEET = [1, 0.55, 0.35];
+const WALL_FOOT = 0.25;
+const WALL_HAND_RECOVER = 2;
 const PUMP_K = 16;
 const PUMP_RECOVER = 0.9;
 const SHAKE_RECOVER = 7;
@@ -30,7 +32,9 @@ function newState(wall, mode = "auto", attempts = 0) {
     load: { lh: 0, rh: 0 },
     fallT: 0,
     fallVy: 0,
-    landT: -1
+    landT: -1,
+    landX: 0,
+    fallDir: 1
   };
   s.pelvis = autoPelvis(attached(s)).p;
   return s;
@@ -42,6 +46,7 @@ function contactPos(s, limb, c) {
     return { x: h.x + limbSide(limb) * 0.03, y: h.y };
   }
   if (c.kind === "ground") return { x: c.x, y: 0 };
+  if (c.kind === "wall") return { x: c.x, y: c.y };
   return null;
 }
 function attached(s) {
@@ -79,8 +84,13 @@ function nearestHold(s, limb, p) {
   }
   return best;
 }
+function canPressWall(s, limb, p) {
+  if (s.phase !== "climb") return false;
+  if (p.x < 0.05 || p.x > s.wall.width - 0.05 || p.y < 0.1 || p.y > s.wall.height - 0.05) return false;
+  return canReach(s, limb, p);
+}
 function shakeZone(s, limb) {
-  return { x: s.pelvis.x + limbSide(limb) * 0.38, y: s.pelvis.y + 0.05 };
+  return { x: s.pelvis.x + limbSide(limb) * 0.36, y: s.pelvis.y + 0.1 };
 }
 const handsOnHolds = (s) => ["lh", "rh"].filter((l) => s.contacts[l].kind === "hold" && !(s.drag && s.drag.limb === l));
 function canPick(s, limb) {
@@ -110,11 +120,13 @@ function endDrag(s) {
   } else if (!isHand(limb) && s.phase === "pre" && target.y < 0.25) {
     const x = Math.max(0.2, Math.min(s.wall.width - 0.2, target.x));
     if (canReach(s, limb, { x, y: 0 })) next = { kind: "ground", x };
+  } else if (canPressWall(s, limb, target)) {
+    next = { kind: "wall", x: target.x, y: target.y };
   }
   s.drag = null;
-  const moved = next.kind !== from.kind || next.kind === "hold" && from.kind === "hold" && next.id !== from.id;
+  const moved = next.kind !== from.kind || next.kind === "wall" || next.kind === "hold" && from.kind === "hold" && next.id !== from.id;
   s.contacts[limb] = next;
-  if (moved && next.kind === "hold") {
+  if (moved && (next.kind === "hold" || next.kind === "wall")) {
     s.moves++;
     if (s.phase === "climb") s.stamina = Math.max(0, s.stamina - STAMINA_PER_MOVE);
   }
@@ -139,7 +151,8 @@ function handLoads(s, pts) {
   const hs = ["lh", "rh"].filter((l) => pts[l] && s.contacts[l].kind === "hold");
   if (!hs.length) return out;
   const fs = ["lf", "rf"].filter((l) => pts[l]);
-  let share = SHARE_BY_FEET[fs.length];
+  const n = fs.reduce((a, l) => a + (s.contacts[l].kind === "wall" ? WALL_FOOT : 1), 0), lo0 = Math.floor(n), hi0 = Math.min(2, lo0 + 1);
+  let share = SHARE_BY_FEET[lo0] + (SHARE_BY_FEET[hi0] - SHARE_BY_FEET[lo0]) * (n - lo0);
   if (fs.length) {
     const xs = fs.map((l) => pts[l].x);
     const lo = Math.min(...xs) - 0.15, hi = Math.max(...xs) + 0.15;
@@ -155,7 +168,10 @@ function handLoads(s, pts) {
 }
 const GRAVITY = 9.8;
 const LAND_Y = 0.78;
-const CROUCH_Y = 0.34;
+const CROUCH_Y = 0.5;
+const LIE_Y = 0.08;
+const CROUCH_T = 0.15;
+const TOPPLE_T = 0.4;
 const RESULT_DELAY = 0.8;
 function fall(s, reason) {
   s.phase = "falling";
@@ -165,6 +181,15 @@ function fall(s, reason) {
   s.fallT = 0;
   s.fallVy = 0;
   s.landT = -1;
+  s.fallDir = s.pelvis.x < s.wall.width / 2 ? 1 : -1;
+}
+function bail(s) {
+  if (s.phase === "climb") fall(s, "\u653E\u624B\u8DF3\u4E0B\u4F86");
+}
+function lieK(s) {
+  if (s.phase !== "falling" && s.phase !== "fall" || s.landT < CROUCH_T) return 0;
+  const k = Math.min(1, (s.landT - CROUCH_T) / TOPPLE_T);
+  return k * k * (3 - 2 * k);
 }
 function stepFall(s, dt) {
   s.fallT += dt;
@@ -172,21 +197,24 @@ function stepFall(s, dt) {
     s.fallVy -= GRAVITY * dt;
     s.pelvis.y += s.fallVy * dt;
     if (s.pelvis.y <= LAND_Y) {
-      s.pelvis.y = Math.min(s.pelvis.y, LAND_Y);
+      s.pelvis.y = LAND_Y;
       s.landT = 0;
+      s.landX = s.pelvis.x;
     }
-  } else {
-    s.landT += dt;
-    s.pelvis.y += (CROUCH_Y - s.pelvis.y) * Math.min(1, dt * 14);
-    if (s.landT >= RESULT_DELAY) s.phase = "fall";
+    return;
   }
+  s.landT += dt;
+  const k = lieK(s), crouch = LAND_Y + (CROUCH_Y - LAND_Y) * Math.min(1, s.landT / CROUCH_T);
+  s.pelvis = { x: s.landX + s.fallDir * 0.3 * k, y: crouch * (1 - k) + LIE_Y * k };
+  if (s.landT >= CROUCH_T + TOPPLE_T + RESULT_DELAY) s.phase = "fall";
 }
 function tiltOf(s) {
   if (s.phase !== "falling" && s.phase !== "fall") return void 0;
-  return s.landT < 0 ? Math.sin(s.fallT * 9) * 0.18 : 0;
+  return s.landT < 0 ? Math.sin(s.fallT * 9) * 0.18 : s.fallDir * lieK(s) * (Math.PI / 2);
 }
 function bodyJoints(s) {
-  return jointsOf(s.pelvis, attached(s), tiltOf(s));
+  const tilt = tiltOf(s);
+  return jointsOf(s.pelvis, attached(s), tilt, tilt === void 0 ? 1 : Math.abs(Math.cos(tilt)));
 }
 function step(s, dt) {
   if (s.phase === "falling") return stepFall(s, dt);
@@ -216,6 +244,7 @@ function step(s, dt) {
     const c = s.contacts[l];
     let rate;
     if (s.drag && s.drag.limb === l) rate = -DRAG_RECOVER;
+    else if (c.kind === "wall") rate = -WALL_HAND_RECOVER;
     else if (c.kind !== "hold") rate = -SHAKE_RECOVER;
     else {
       const ext = Math.min(1, dist(joints[l], pts[l]) / ARM);
@@ -238,30 +267,42 @@ function limbEnd(s, limb, t = 0) {
   if (s.drag && s.drag.limb === limb) return s.drag.target;
   const p = contactPos(s, limb, s.contacts[limb]);
   if (p) return p;
-  const j = bodyJoints(s)[limb];
+  const J = bodyJoints(s), j = J[limb];
   if (s.phase === "falling" || s.phase === "fall") {
-    const sd = limbSide(limb);
-    if (!isHand(limb)) return { x: j.x + sd * (s.landT < 0 ? 0.12 : 0.24), y: Math.max(0, j.y - 0.74) };
+    const sd = limbSide(limb), k = lieK(s), dir = s.fallDir;
+    const mix = (a, b) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+    if (!isHand(limb)) {
+      const stand2 = s.landT < 0 ? { x: j.x + sd * 0.12, y: Math.max(0, j.y - 0.74) } : { x: s.landX + sd * 0.24, y: 0 };
+      const bent = limb === (dir > 0 ? "lf" : "rf");
+      return mix(stand2, { x: s.pelvis.x - dir * (bent ? 0.5 : 0.84), y: 0.03 });
+    }
     const up = s.landT < 0 ? 1 : Math.max(0, 1 - s.landT * 5);
     const wob2 = s.landT < 0 ? Math.sin(t * 26 + sd) * 0.06 : 0;
-    return { x: j.x + sd * (0.22 + 0.1 * up) + wob2, y: j.y + 0.45 * up - 0.5 * (1 - up) };
+    const stand = { x: j.x + sd * (0.22 + 0.1 * up) + wob2, y: j.y + 0.45 * up - 0.5 * (1 - up) };
+    const over = limb === (dir > 0 ? "rh" : "lh");
+    return mix(stand, over ? { x: J.neck.x + dir * 0.55, y: 0.04 } : { x: J.neck.x - dir * 0.3, y: 0.2 });
   }
   const wob = s.phase === "climb" && isHand(limb) ? Math.sin(t * 22) * 0.035 : 0;
   return { x: j.x + limbSide(limb) * 0.1 + wob, y: j.y - (isHand(limb) ? 0.6 : 0.8) };
 }
 export {
+  CROUCH_T,
   RESULT_DELAY,
   SHAKE_R,
   SNAP,
+  TOPPLE_T,
   TOP_HOLD_SECONDS,
   attached,
+  bail,
   beginDrag,
   bodyJoints,
   canPick,
+  canPressWall,
   canReach,
   contactPos,
   dragTo,
   endDrag,
+  lieK,
   limbEnd,
   moveBody,
   nearestHold,

@@ -1,6 +1,6 @@
-import { isHand } from "../core/types.js?v=f4072fe789";
-import { limbSide, twoBone } from "../core/body.js?v=f4072fe789";
-import { SHAKE_R, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=f4072fe789";
+import { isHand } from "../core/types.js?v=be4b30b836";
+import { limbSide, twoBone } from "../core/body.js?v=be4b30b836";
+import { CROUCH_T, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=be4b30b836";
 const PPM = 48;
 const GROUND_PX = 12;
 const C = {
@@ -172,14 +172,17 @@ class Renderer {
         }
       }
     }
-    const j = bodyJoints(s);
+    const j = bodyJoints(s), gy0 = this.py(s, 0) - 1;
     const ends = { lh: limbEnd(s, "lh", t), rh: limbEnd(s, "rh", t), lf: limbEnd(s, "lf", t), rf: limbEnd(s, "rf", t) };
     for (const l of ["lf", "rf"]) {
       const k = twoBone(j[l], ends[l], 0.43, 0.42, limbSide(l));
       const [ax, ay] = P(j[l]), [mx, my] = P(k.mid), [ex, ey] = P(k.end);
-      this.line(g, ax, ay, mx, my, 3, C.shorts);
-      this.line(g, mx, my, ex, ey, 2, C.skin);
-      this.rect(g, ex - 1, ey - 1, 3, 2, C.shoe);
+      this.line(g, ax, ay, Math.min(mx, 9999), Math.min(my, gy0), 3, C.shorts);
+      this.line(g, mx, Math.min(my, gy0), ex, Math.min(ey, gy0), 2, C.skin);
+      this.rect(g, ex - 1, Math.min(ey, gy0) - 1, 3, 2, C.shoe);
+      if (s.contacts[l].kind === "wall" && !(s.drag && s.drag.limb === l)) {
+        this.rect(g, ex - 2, ey + 1, 5, 1, "#8a7650");
+      }
     }
     const [plx, ply] = P(j.lf), [prx, pry] = P(j.rf), [slx, sly] = P(j.lh), [srx, sry] = P(j.rh), [px, py] = P(s.pelvis), [nx, ny] = P(j.neck);
     this.line(g, px, py, nx, ny, 5, C.shirt);
@@ -191,6 +194,12 @@ class Renderer {
       this.line(g, ax, ay, mx, my, 2, C.skin);
       this.line(g, mx, my, ex, ey, 2, this.pumpColor(s.pump[l]));
       this.rect(g, ex - 1, ey - 1, 2, 2, C.chalk);
+      if (s.contacts[l].kind === "wall" && !(s.drag && s.drag.limb === l)) {
+        this.rect(g, ex - 2, ey - 2, 1, 1, C.chalk);
+        this.rect(g, ex + 1, ey - 2, 1, 1, C.chalk);
+        this.rect(g, ex - 2, ey + 1, 1, 1, C.chalk);
+        this.rect(g, ex + 1, ey + 1, 1, 1, C.chalk);
+      }
     }
     const [hx, hy] = P(j.head);
     this.rect(g, nx - 1, ny - 2, 2, 3, C.skin);
@@ -200,13 +209,18 @@ class Renderer {
       this.rect(g, cx - 3, cy, 7, 1, col);
       this.rect(g, cx, cy - 3, 1, 7, col);
     }
-    if (s.landT >= 0 && s.landT < 0.5) {
-      const k = s.landT / 0.5, gy = this.py(s, 0);
+    const dust = (age, cx, spread, n) => {
+      if (age < 0 || age >= 0.5) return;
+      const k = age / 0.5, gy = this.py(s, 0);
       g.fillStyle = k < 0.6 ? "#ffffff" : "#c9d6e6";
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < n; i++) {
         const sd = i % 2 ? 1 : -1, sp = 0.25 + i * 0.37 % 0.5;
-        g.fillRect(this.px(v, s.pelvis.x + sd * (0.2 + sp * k)), gy - 1 - Math.round(Math.sin(k * Math.PI) * (2 + i % 4 * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1);
+        g.fillRect(this.px(v, cx + sd * (spread + sp * k)), gy - 1 - Math.round(Math.sin(k * Math.PI) * (2 + i % 4 * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1);
       }
+    };
+    if (s.landT >= 0) {
+      dust(s.landT, s.landX, 0.2, 10);
+      dust(s.landT - CROUCH_T - TOPPLE_T * 0.85, (s.pelvis.x + j.neck.x) / 2, 0.35, 16);
     }
     if (s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) {
       const [tx, ty] = P(s.drag.target);

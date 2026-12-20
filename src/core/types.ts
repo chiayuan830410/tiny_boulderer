@@ -26,6 +26,7 @@ export const isHand = (l: Limb): boolean => l === 'lh' || l === 'rh';
 export type Contact =
   | { kind: 'hold'; id: number }
   | { kind: 'ground'; x: number }
+  | { kind: 'wall'; x: number; y: number } // 貼在沒有岩點的牆面上：踢牆、撐牆、flag
   | { kind: 'free' };
 
 export type Points = Partial<Record<Limb, Vec>>;

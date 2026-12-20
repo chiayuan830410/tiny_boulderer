@@ -2,7 +2,7 @@
 import { LIMBS, Limb, Vec } from './core/types.js';
 import { dist } from './core/body.js';
 import { testWall } from './core/wall.js';
-import { State, TOP_HOLD_SECONDS, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from './core/sim.js';
+import { CROUCH_T, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from './core/sim.js';
 import { GROUND_PX, PPM, Renderer, View } from './render/draw.js';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -72,7 +72,7 @@ cv.addEventListener('pointercancel', release);
 
 $('btnMode').addEventListener('click', () => { setMode(s, s.mode === 'auto' ? 'manual' : 'auto'); say(s.mode === 'auto' ? '自動模式：身體自己找位置' : '手動模式：拖身體上的十字移動重心'); });
 const restart = (): void => { s = newState(s.wall, s.mode, s.attempts); bodyGrab = null; layout(); };
-$('btnRetry').addEventListener('click', restart);
+$('btnRetry').addEventListener('click', () => { if (s.phase === 'climb') { bail(s); bodyGrab = null; } else if (s.phase !== 'falling') restart(); }); // 在牆上按重來 = 直接墜落
 $('btnAgain').addEventListener('click', restart);
 
 // ---- 上方資訊列 ----
@@ -93,8 +93,8 @@ function hud(): void {
   else if (s.phase === 'pre') hint = '把雙手雙腳拖到貼白色膠帶的起攀點，就會開始計時';
   else if (s.phase === 'falling' || s.phase === 'fall') hint = s.fallReason;
   else if (s.topTimer > 0) hint = `穩住！${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} 秒`;
-  else if (s.drag && (s.drag.limb === 'lh' || s.drag.limb === 'rh')) hint = '亮白框的點搆得到；放進身體旁的虛線圈 = 甩手';
-  else if (s.drag) hint = '亮白框的點搆得到';
+  else if (s.drag && (s.drag.limb === 'lh' || s.drag.limb === 'rh')) hint = '亮白框的點搆得到；放進身體旁的虛線圈 = 手放下休息；放在牆面上 = 撐牆';
+  else if (s.drag) hint = s.phase === 'climb' ? '亮白框的點搆得到；放在牆面上 = 踢牆／flag' : '亮白框的點搆得到';
   else hint = s.mode === 'manual' ? '手動模式：拖身體上的十字移動重心，再伸手腳' : '雙手抓住 TOP 點穩住 3 秒就完攀';
   $('hint').textContent = hint;
   const over = s.phase === 'top' || s.phase === 'fall';
@@ -113,7 +113,8 @@ function frame(t: number): void {
   while (acc >= STEP) { step(s, STEP); acc -= STEP; now += STEP; }
   renderer.draw(s, view, now, !!bodyGrab);
   // 落地瞬間畫面輕震
-  const shake = s.landT >= 0 && s.landT < 0.18 ? Math.round(Math.sin(s.landT * 90) * 3 * (1 - s.landT / 0.18)) : 0;
+  const bump = (age: number, amp: number): number => (age >= 0 && age < 0.2 ? Math.sin(age * 90) * amp * (1 - age / 0.2) : 0);
+  const shake = s.landT < 0 ? 0 : Math.round(bump(s.landT, 3) + bump(s.landT - CROUCH_T - TOPPLE_T * 0.85, 5)); // 腳著地震一下，背著地再震一下
   cv.style.transform = shake ? `translateY(${shake}px)` : '';
   hud();
   requestAnimationFrame(frame);

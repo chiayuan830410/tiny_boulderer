@@ -32,7 +32,7 @@ async function open(name, viewport, touch) {
 }
 // 世界座標 → 螢幕座標
 const screen = (pg, x, y) => pg.evaluate(([x, y]) => { const c = document.querySelector('#cv'), r = c.getBoundingClientRect(), v = __tb.view, s = __tb.s; return [r.left + ((x - v.x0) / v.w) * r.width, r.top + ((s.wall.height - y) / (c.height / 48)) * r.height]; }, [x, y]);
-const limbPos = (pg, limb) => pg.evaluate(l => { const s = __tb.s, c = s.contacts[l]; if (c.kind === 'hold') { const h = s.wall.holds[c.id]; return [h.x + (l[0] === 'l' ? -0.03 : 0.03), h.y]; } if (c.kind === 'ground') return [c.x, 0]; return null; }, limb);
+const limbPos = (pg, limb) => pg.evaluate(l => { const s = __tb.s, c = s.contacts[l]; if (c.kind === 'hold') { const h = s.wall.holds[c.id]; return [h.x + (l[0] === 'l' ? -0.03 : 0.03), h.y]; } if (c.kind === 'ground') return [c.x, 0]; if (c.kind === 'wall') return [c.x, c.y]; return null; }, limb);
 async function grab(pg, limb) {
   let p = await limbPos(pg, limb);
   if (!p) p = await pg.evaluate(l => { const s = __tb.s; const sx = l === 'lh' ? -1 : 1; return [s.pelvis.x + sx * 0.28, s.pelvis.y - 0.1]; }, limb);
@@ -53,14 +53,28 @@ try {
   await pg.waitForTimeout(250);
   await pg.screenshot({ path: OUT + '/tb_2_drag.png' });
   await pg.mouse.up();
-  check('放開在沒岩點的地方會彈回原位', await pg.evaluate(() => __tb.s.contacts.rh.kind === 'hold' && __tb.s.contacts.rh.id === 1));
+  check('手放在沒岩點的牆面上 = 撐牆', await pg.evaluate(() => __tb.s.contacts.rh.kind === 'wall'));
+  await grab(pg, 'rf'); await drop(pg, 2.8, 0.75);
+  check('腳放在牆面上 = 踢牆／flag', await pg.evaluate(() => __tb.s.contacts.rf.kind === 'wall'));
+  await pg.waitForTimeout(300); await pg.screenshot({ path: OUT + '/tb_2b_flag.png' });
+  await grab(pg, 'rf'); await drop(pg, 3.9, 4.3);
+  check('放開在搆不到的地方會彈回原位', await pg.evaluate(() => __tb.s.contacts.rf.kind === 'wall' && Math.abs(__tb.s.contacts.rf.x - 2.8) < 0.05));
+  await move(pg, ['rf', route.start[3][1]]);
   // 甩手
-  await grab(pg, 'rh'); { const z = await pg.evaluate(() => [__tb.s.pelvis.x + 0.38, __tb.s.pelvis.y + 0.05]); await drop(pg, z[0], z[1]); }
-  check('把手放進虛線圈 = 甩手', await pg.evaluate(() => __tb.s.contacts.rh.kind === 'free'));
+  await grab(pg, 'rh'); { const z = await pg.evaluate(() => [__tb.s.pelvis.x + 0.36, __tb.s.pelvis.y + 0.1]); await drop(pg, z[0], z[1]); }
+  check('把手放進虛線圈 = 手放下休息', await pg.evaluate(() => __tb.s.contacts.rh.kind === 'free'));
   await grab(pg, 'lh');
   check('只剩一隻手抓著時拿不起來', await pg.evaluate(() => __tb.s.drag === null)); await pg.mouse.up();
   await move(pg, ['rh', 1]);
   check('甩完手可以再抓回去', await pg.evaluate(() => __tb.s.contacts.rh.kind === 'hold'));
+  // 在牆上按重來 = 直接墜落
+  await pg.click('#btnRetry');
+  check('在牆上按「重來」會直接墜落，不是瞬間重置', await pg.evaluate(() => __tb.s.phase === 'falling'));
+  await pg.waitForFunction(() => __tb.s.phase === 'fall', null, { timeout: 6000 }).catch(() => {});
+  check('墜落動畫播完出現結束畫面', await pg.evaluate(() => __tb.s.phase === 'fall' && !document.querySelector('#result').classList.contains('hidden')));
+  await pg.click('#btnAgain');
+  for (const m of route.start) await move(pg, m);
+  check('再爬一次後嘗試次數 +1', await pg.evaluate(() => __tb.s.phase === 'climb' && __tb.s.attempts === 2));
   // 手動模式
   await pg.click('#btnMode');
   const before = await pg.evaluate(() => __tb.s.pelvis.y);
@@ -75,7 +89,7 @@ try {
   check('結算畫面出現', await pg.evaluate(() => !document.querySelector('#result').classList.contains('hidden')));
   await pg.screenshot({ path: OUT + '/tb_5_result.png' });
   await pg.click('#btnAgain');
-  check('再爬一次會回到起攀前', await pg.evaluate(() => __tb.s.phase === 'pre' && __tb.s.attempts === 1));
+  check('再爬一次會回到起攀前', await pg.evaluate(() => __tb.s.phase === 'pre' && __tb.s.attempts === 2));
 
   const ph = await open('phone', { width: 390, height: 780 }, true);
   check('手機直拿只顯示路線附近 2.4 公尺寬', await ph.evaluate(() => __tb.view.w === 2.4 && document.querySelector('#cv').width === 115));

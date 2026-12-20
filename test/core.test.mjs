@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { testWall } from '../js/core/wall.js';
-import { newState, beginDrag, endDrag, step, canReach, contactPos, canPick } from '../js/core/sim.js';
+import { newState, beginDrag, endDrag, step, canReach, contactPos, canPick, tiltOf, bodyJoints, limbEnd } from '../js/core/sim.js';
 import { autoPelvis } from '../js/core/body.js';
 
 const place = (s, limb, id) => { const h = s.wall.holds[id]; assert.ok(beginDrag(s, limb, h), `拿得起 ${limb}`); s.drag.target = { x: h.x, y: h.y }; endDrag(s); return s.contacts[limb].kind === 'hold' && s.contacts[limb].id === id; };
@@ -45,7 +45,7 @@ test('不動也會 pump；岩點越難漲越快；pump 爆了會脫手、雙手�
   assert.equal(s.phase, 'falling');
 });
 
-test('掉落動畫：自由落體、落地、之後才出現結束畫面；計時在脫手時停止', () => {
+test('掉落動畫：自由落體、雙腳著地、倒下躺平，之後才出現結束畫面；計時在脫手時停止', () => {
   const s = newState(testWall());
   startClimb(s);
   s.contacts.lh = { kind: 'hold', id: 6 }; s.contacts.rh = { kind: 'hold', id: 6 }; s.contacts.lf = { kind: 'hold', id: 4 }; s.contacts.rf = { kind: 'hold', id: 4 };
@@ -60,9 +60,14 @@ test('掉落動畫：自由落體、落地、之後才出現結束畫面；計�
   assert.ok(s.pelvis.y < high - 0.3 && s.landT < 0, '0.3 秒後還在空中往下掉');
   play(s, 0.6);
   assert.ok(s.landT >= 0 && s.phase === 'falling', '落地了，結束畫面還沒出現');
+  play(s, 0.5);
+  assert.equal(s.phase, 'falling', '躺平後還要等一下才出現結束畫面');
   play(s, 1);
   assert.equal(s.phase, 'fall');
-  assert.ok(s.pelvis.y < 0.5 && s.pelvis.y > 0.2, '蹲在地墊上');
+  assert.ok(s.pelvis.y < 0.15, '躺在地墊上');
+  assert.ok(Math.abs(Math.abs(tiltOf(s)) - Math.PI / 2) < 1e-6, '身體橫躺');
+  const j = bodyJoints(s);
+  assert.ok(j.head.y < 0.2 && limbEnd(s, 'lf').y < 0.1 && limbEnd(s, 'rh').y < 0.25, '頭、腳、手都貼著地墊');
   assert.equal(s.time, t);
 });
 
@@ -75,6 +80,25 @@ test('甩手會回復 pump，另一隻手負擔變重', () => {
   run(s, 3);
   assert.ok(s.pump.rh < 45);
   assert.ok(s.load.lh > before * 1.5);
+});
+
+test('手腳可以貼在牆面上（踢牆、撐牆、flag）', () => {
+  const s = newState(testWall());
+  const drop = (limb, x, y) => { assert.ok(beginDrag(s, limb, { x, y })); s.drag.target = { x, y }; endDrag(s); return s.contacts[limb].kind; };
+  assert.notEqual(drop('lh', 1.5, 1.6), 'wall', '起攀前不能貼牆');
+  startClimb(s);
+  play(s, 0.5); const two = s.load.lh + s.load.rh;
+  assert.equal(drop('rf', 2.75, 0.7), 'wall', '腳放在沒岩點的牆面上 = 貼牆');
+  play(s, 0.5); const flag = s.load.lh + s.load.rh;
+  s.contacts.rf = { kind: 'free' }; play(s, 0.5); const one = s.load.lh + s.load.rh;
+  assert.ok(two < flag && flag < one, `貼牆的腳承重介於踩點和懸空之間 (${two.toFixed(2)} < ${flag.toFixed(2)} < ${one.toFixed(2)})`);
+  assert.equal(drop('lf', 0.3, 3.9), 'hold', '搆不到的牆面：彈回原來的點');
+  assert.equal(drop('rh', 2.6, 1.7), 'wall', '手也可以撐牆');
+  assert.equal(canPick(s, 'lh'), false, '撐牆的手不算抓著，剩下那隻手拿不起來');
+  s.pump.rh = 50; play(s, 2);
+  assert.ok(s.pump.rh < 50 && s.phase === 'climb', '撐牆的手不漲 pump');
+  s.contacts.lh = { kind: 'wall', x: 1.6, y: 1.7 }; play(s, 0.1);
+  assert.equal(s.phase, 'falling', '兩手都沒抓岩點就掉落');
 });
 
 test('雙手在 Top 點穩住 3 秒才算完攀', () => {
