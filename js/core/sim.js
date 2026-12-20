@@ -1,8 +1,8 @@
-import { LIMBS, isHand } from "./types.js?v=4cf96030f7";
-import { BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=4cf96030f7";
-import { HOLD_Z, solveStatics } from "./statics.js?v=4cf96030f7";
-import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=4cf96030f7";
-import { FATIGUE_K, MUSCLES, MUSCLE_NAME, muscleLoads, worstMuscle } from "./muscles.js?v=4cf96030f7";
+import { LIMBS, isHand } from "./types.js?v=c2deaa3065";
+import { BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=c2deaa3065";
+import { HOLD_Z, solveStatics } from "./statics.js?v=c2deaa3065";
+import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=c2deaa3065";
+import { FATIGUE_K, MUSCLES, MUSCLE_NAME, muscleLoads, worstMuscle } from "./muscles.js?v=c2deaa3065";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;
@@ -26,7 +26,7 @@ function newState(wall, mode = "auto", attempts = 0) {
     phase: "pre",
     mode,
     contacts: { lh: { kind: "free" }, rh: { kind: "free" }, lf: { kind: "ground", x: cx - 0.15 }, rf: { kind: "ground", x: cx + 0.15 } },
-    pelvis: { x: cx, y: 0.82 },
+    pelvis: { x: cx, y: 0.85 },
     bodyZ: 0.35,
     goalZ: 0.35,
     drag: null,
@@ -104,7 +104,7 @@ function canReach(s, limb, target) {
   const pts = attached(s), r = reachAt(s, REACH_Z, limb);
   delete pts[limb];
   const kin = { ...pts, [limb]: target };
-  if (s.mode === "manual") return reachFrom(s.pelvis, pts, limb, target, r) && skeletonAt(s, s.pelvis, s.bodyZ, kin, 0, limb).bad[limb] < ROM_TOL;
+  if (s.mode === "manual") return reachFrom(s.pelvis, pts, limb, target, r) && [s.bodyZ, 0.2, 0.32, 0.45, 0.6].some((z) => skeletonAt(s, s.pelvis, z, kin, 0, limb).bad[limb] < ROM_TOL);
   const ap = autoPelvis(kin, r);
   if (ap.err >= 0.015) return false;
   for (const z of [0.2, 0.45]) for (const [dx, dy] of REACH_TRY) {
@@ -304,7 +304,7 @@ function bestPelvis(s, pts, kin, prev, coarse = false, onlyAt = false) {
   return { p, z, st, cost: costAt(st) };
 }
 const GRAVITY = 9.8;
-const LAND_Y = 0.78;
+const LAND_Y = 0.81;
 const CROUCH_Y = 0.5;
 const LIE_Y = 0.08;
 const CROUCH_T = 0.15;

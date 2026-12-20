@@ -1,7 +1,7 @@
-import { isHand } from "../core/types.js?v=4cf96030f7";
-import { limbSide } from "../core/body.js?v=4cf96030f7";
-import { WALL_THICK, flatBounds, project, projectWorld } from "./persp.js?v=4cf96030f7";
-import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, canReach, nearestHold, poseOf, reachableHolds, shakeZone } from "../core/sim.js?v=4cf96030f7";
+import { isHand } from "../core/types.js?v=c2deaa3065";
+import { limbSide } from "../core/body.js?v=c2deaa3065";
+import { WALL_THICK, flatBounds, project, projectWorld } from "./persp.js?v=c2deaa3065";
+import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, canReach, nearestHold, poseOf, reachableHolds, shakeZone } from "../core/sim.js?v=c2deaa3065";
 const PPM = 48;
 const GROUND_M = 0.25;
 const HOLD_Z = 0.05;
@@ -331,7 +331,7 @@ class Renderer {
     }
     const [hx, hy] = B3(sk.head);
     this.rect(g, nx - 1, ny - 2, 2, 3, C.skin);
-    this.disc(g, hx, hy, 4, C.hair);
+    this.disc(g, hx, hy, 5, C.hair);
     const mid = [(sk.pelvis[0] + sk.neck[0]) / 2, (sk.pelvis[1] + sk.neck[1]) / 2, (sk.pelvis[2] + sk.neck[2]) / 2];
     this.torso = F(mid);
     if (overlay && s.mode === "manual" && (s.phase === "pre" || s.phase === "climb")) {

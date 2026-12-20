@@ -70,7 +70,7 @@ export function newState(wall: Wall, mode: Mode = 'auto', attempts = 0): State {
   const s: State = {
     wall, phase: 'pre', mode,
     contacts: { lh: { kind: 'free' }, rh: { kind: 'free' }, lf: { kind: 'ground', x: cx - 0.15 }, rf: { kind: 'ground', x: cx + 0.15 } },
-    pelvis: { x: cx, y: 0.82 }, bodyZ: 0.35, goalZ: 0.35, drag: null,
+    pelvis: { x: cx, y: 0.85 }, bodyZ: 0.35, goalZ: 0.35, drag: null,
     pump: { lh: 0, rh: 0 }, mus: Object.fromEntries(MUSCLES.map(m => [m, 0])) as Record<Muscle, number>, weak: {}, stamina: 100, time: 0, topTimer: 0, attempts, moves: 0, fallReason: '',
     st: null, sk: null, unstable: 0, goal: { x: cx, y: 0.82 }, goalOk: true, goalKey: '', stKey: '', slipT: 9, fallD: 0, fallT: 0, fallVy: 0, landT: -1, landX: 0, fallDir: 1,
   };
@@ -135,7 +135,8 @@ export function canReach(s: State, limb: Limb, target: Vec): boolean {
   const pts = attached(s), r = reachAt(s, REACH_Z, limb);
   delete pts[limb];
   const kin = { ...pts, [limb]: target };
-  if (s.mode === 'manual') return reachFrom(s.pelvis, pts, limb, target, r) && skeletonAt(s, s.pelvis, s.bodyZ, kin, 0, limb).bad[limb] < ROM_TOL;
+  // 手動模式：身體在牆面上的位置是玩家定的，但離牆的距離會自動配合（SPEC 22.3），所以貼近、坐出去都試
+  if (s.mode === 'manual') return reachFrom(s.pelvis, pts, limb, target, r) && [s.bodyZ, 0.2, 0.32, 0.45, 0.6].some(z => skeletonAt(s, s.pelvis, z, kin, 0, limb).bad[limb] < ROM_TOL);
   const ap = autoPelvis(kin, r);
   if (ap.err >= 0.015) return false;
   // 長度搆得到還不夠：這一肢的關節也要彎得出來（SPEC 22.3）。身體在附近幾個位置、貼近或坐出去，有一種做得到就算
@@ -352,7 +353,7 @@ export function bestPelvis(s: State, pts: Points, kin: Points, prev: Vec, coarse
 }
 
 const GRAVITY = 9.8;
-const LAND_Y = 0.78;         // 骨盆降到這個高度時腳碰到地墊
+const LAND_Y = 0.81;         // 骨盆降到這個高度時腳碰到地墊
 const CROUCH_Y = 0.5;        // 屈膝緩衝時骨盆的高度
 const LIE_Y = 0.08;          // 躺平時骨盆離地墊的高度
 export const CROUCH_T = 0.15; // 著地後屈膝緩衝多久才開始倒

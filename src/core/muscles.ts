@@ -9,7 +9,12 @@ export const MUSCLE_NAME: Record<Muscle, string> = {
   core: '核心', quadL: '左腿', quadR: '右腿', hamL: '左腿後', hamR: '右腿後', calfL: '左小腿', calfR: '右小腿',
 };
 // 最大力量（體重 × 公尺）
-const CAP = { bi: 0.11, tri: 0.08, lat: 0.24, delt: 0.11, core: 0.45, knee: 0.5, hip: 0.5, ham: 0.17, calf: 2.0 };
+const CAP = { bi: 0.11, tri: 0.08, lat: 0.24, delt: 0.11, core: 0.45, knee: 0.5, hip: 0.5, ham: 0.17, calf: 1.6 };
+// 每個角度能出多少力（SPEC 24.2b）：中間角度最有力，接近伸直或彎到底比較弱
+const angleAt = (a: V3, j: V3, b: V3): number => { const u = sub(a, j), v = sub(b, j); return Math.acos(Math.max(-1, Math.min(1, dot(u, v) / ((len(u) * len(v)) || 1)))); };
+const elbowK = (t: number): number => 0.6 + 0.4 * Math.sin(t);
+const kneeK = (t: number): number => 0.5 + 0.5 * Math.sin(Math.max(0, t - Math.PI / 6));
+const shoulderK = (t: number): number => 0.7 + 0.3 * Math.sin(t);
 /** 疲勞倍率：順序照 Frey Law & Avin (2010)——腳踝最耐、軀幹、手握（1.0）、手肘、膝、肩最不耐 */
 export const FATIGUE_K: Record<Muscle, number> = { biL: 1.1, biR: 1.1, triL: 1.1, triR: 1.1, latL: 1.4, latR: 1.4, deltL: 1.4, deltR: 1.4, core: 0.8, quadL: 1.2, quadR: 1.2, hamL: 1.2, hamR: 1.2, calfL: 0.6, calfR: 0.6 };
 export const BENT_ARM = 0.9; // 手肘彎到底時，光是維持彎曲二頭肌要出多少
@@ -46,20 +51,21 @@ export function muscleLoads(sk: Skeleton, force: Partial<Record<Limb, V3>>, angl
     const wFore = mul(g, MASS.fore), wUp = mul(g, MASS.upper), cFore = mid(el, hd), cUp = mid(sh, el);
     // 手肘：只看繞著手肘轉軸的力矩。正的 = 外力要把手肘壓彎（三頭撐），負的 = 外力要把手肘拉直（二頭撐）
     const Te = add(moment(el, hd, F), moment(el, cFore, wFore)), ax = cross(sub(el, sh), sub(hd, el)), axl = len(ax);
-    if (axl > 1e-5) { const c = dot(Te, ax) / axl; if (c > 0) out[`tri${S}` as Muscle] = c / CAP.tri; else out[`bi${S}` as Muscle] = -c / CAP.bi; }
+    if (axl > 1e-5) { const c = dot(Te, ax) / axl; const ek = elbowK(angleAt(sh, el, hd)); if (c > 0) out[`tri${S}` as Muscle] = c / (CAP.tri * ek); else out[`bi${S}` as Muscle] = -c / (CAP.bi * ek); }
     // 彎著手臂抓點本身就要二頭肌出力維持角度；打直時是骨頭在掛（SPEC 24.4b）
     if (len(F) > 0.02) { const u1 = sub(sh, el), u2 = sub(hd, el), ang = Math.acos(Math.max(-1, Math.min(1, dot(u1, u2) / ((len(u1) * len(u2)) || 1)))); out[`bi${S}` as Muscle] += BENT_ARM * Math.min(1, len(F) / 0.25) * Math.max(0, Math.min(1, (Math.PI - ang) / (145 * Math.PI / 180))); } // 手上的力越小，彎著越不費力（只是搭著的手不算）
     // 肩：看肩關節的力矩大小。手臂被拉著（岩點把手往遠離肩膀的方向拉，也就是人在「拉」）算背闊、後肩；
     // 手臂被壓著（人在「推、撐」）或只是舉著手，算三角肌、胸
     const Ts = add(add(moment(sh, hd, F), moment(sh, cFore, wFore)), moment(sh, cUp, wUp));
-    if (dot(F, sub(hd, sh)) > 1e-6) out[`lat${S}` as Muscle] = len(Ts) / CAP.lat; else out[`delt${S}` as Muscle] = len(Ts) / CAP.delt;
+    const sk2 = shoulderK(Math.acos(Math.max(-1, Math.min(1, -dot(sub(el, sh), upN) / (len(sub(el, sh)) || 1))))); // 上臂離「垂著」多少度
+    if (dot(F, sub(hd, sh)) > 1e-6) out[`lat${S}` as Muscle] = len(Ts) / (CAP.lat * sk2); else out[`delt${S}` as Muscle] = len(Ts) / (CAP.delt * sk2);
     core = add(core, add(add(moment(sk.pelvis, hd, F), moment(sk.pelvis, cFore, wFore)), moment(sk.pelvis, cUp, wUp)));
     // ---- 腿 ----
     const hp = sk.hip[sd], kn = sk.knee[sd], ft = sk.foot[sd], G: V3 = (force[sd === 'l' ? 'lf' : 'rf'] as V3 | undefined) ?? [0, 0, 0];
     const wShin = mul(g, MASS.shin), wThigh = mul(g, MASS.thigh), cShin = mid(kn, ft), cThigh = mid(hp, kn);
     const Tk = add(moment(kn, ft, G), moment(kn, cShin, wShin)), kx = cross(sub(kn, hp), sub(ft, kn)), kxl = len(kx);
     let quad = 0;
-    if (kxl > 1e-5) { const c = dot(Tk, kx) / kxl; if (c > 0) quad = c / CAP.knee; else out[`ham${S}` as Muscle] = -c / CAP.ham; }
+    if (kxl > 1e-5) { const c = dot(Tk, kx) / kxl; const ka = angleAt(hp, kn, ft); if (c > 0) quad = c / (CAP.knee * kneeK(ka)); else out[`ham${S}` as Muscle] = -c / (CAP.ham * elbowK(ka)); }
     // 髖：把腿往上提（朝軀幹）算核心；其他（往下蹬、往外撐）算臀腿
     const Th = add(add(moment(hp, ft, G), moment(hp, cShin, wShin)), moment(hp, cThigh, wThigh)), hv = cross(mul(Th, -1), sub(ft, hp));
     if (dot(hv, upN) > 0) hipFlex = Math.max(hipFlex, len(Th) / CAP.hip); else quad = Math.max(quad, len(Th) / CAP.hip);

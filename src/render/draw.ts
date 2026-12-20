@@ -267,7 +267,7 @@ export class Renderer {
     }
     const [hx, hy] = B3(sk.head);
     this.rect(g, nx - 1, ny - 2, 2, 3, C.skin);
-    this.disc(g, hx, hy, 4, C.hair);
+    this.disc(g, hx, hy, 5, C.hair);
     const mid: V3 = [(sk.pelvis[0] + sk.neck[0]) / 2, (sk.pelvis[1] + sk.neck[1]) / 2, (sk.pelvis[2] + sk.neck[2]) / 2];
     this.torso = F(mid);
     if (overlay && s.mode === 'manual' && (s.phase === 'pre' || s.phase === 'climb')) { // 手動模式：身體上的把手

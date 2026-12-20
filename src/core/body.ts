@@ -1,13 +1,14 @@
 // 攀岩者模型：身體尺寸、關節位置、搆不搆得到。玩家操作、路線生成、難度估算都用這一份（SPEC 第 5、13.2 節）
 import { Limb, Points, Vec, isHand } from './types.js';
 
-export const TORSO = 0.5;        // 骨盆到肩線
-export const SHOULDER_HALF = 0.18;
-export const HIP_HALF = 0.1;
-export const ARM = 0.67;         // 肩到手
-export const LEG = 0.85;         // 髖到腳
-export const LEG_MIN = 0.26;     // 膝蓋彎到底（夾角約 35°）時，腳離髖關節最近多少
-export const HEAD_R = 0.1;
+// 人體平均比例，身高 170 cm（SPEC 13.2，Drillis & Contini 的各段比例）
+export const TORSO = 0.49;       // 髖關節到肩線（身高的 28.8%）
+export const SHOULDER_HALF = 0.22; // 肩寬 0.44（25.9%）
+export const HIP_HALF = 0.16;    // 髖寬 0.32（19.1%）
+export const ARM = 0.66;         // 肩到握點：上臂 0.32 + 前臂和手掌 0.34
+export const LEG = 0.88;         // 髖到前腳掌：大腿 0.42 + 小腿和腳 0.46
+export const LEG_MIN = 0.27;     // 膝蓋彎到底（夾角約 35°）時，腳離髖關節最近多少
+export const HEAD_R = 0.11;
 export const ARM_MIN = 0.2;      // 手肘彎到底（夾角約 35°）時，手離肩膀最近多少
 export const FOOT_HIGH = 0.3;    // 腳最多能踩到比髖關節高多少（髖關節彎曲的極限）
 export const BODY_Z_MIN = 0.15, BODY_Z_MAX = 0.65; // 骨盆離牆面的距離範圍（身體有厚度，貼不到牆）

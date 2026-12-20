@@ -1,5 +1,5 @@
-import { ARM, HIP_HALF, LEG, SHOULDER_HALF, TORSO, HEAD_R, shoulderZ } from "./body.js?v=4cf96030f7";
-const UPPER_ARM = 0.32, FOREARM = ARM - UPPER_ARM, THIGH = 0.43, SHIN = LEG - THIGH;
+import { ARM, HIP_HALF, LEG, SHOULDER_HALF, TORSO, HEAD_R, shoulderZ } from "./body.js?v=c2deaa3065";
+const UPPER_ARM = 0.32, FOREARM = ARM - UPPER_ARM, THIGH = 0.42, SHIN = LEG - THIGH;
 const MIN_Z = 0.05;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -54,7 +54,7 @@ function frontOf(fr, dir) {
 function armRom(fr, side, sh, el, hand) {
   const a = unit(sub(el, sh)), w = unit(sub(hand, el)), au = dot(a, fr.up), out = dot(a, fr.right) * side, af = dot(a, fr.front);
   let v = 0;
-  v += Math.max(0, -af - Math.sin((au > 0 ? 25 - 10 * au : 25 - 25 * au) * RAD));
+  v += Math.max(0, -af - Math.sin((35 - 20 * au) * RAD));
   v += Math.max(0, -out - (0.25 + 0.6 * Math.max(0, af)));
   if (au < 0.5) {
     const wp = sub(w, [a[0] * dot(w, a), a[1] * dot(w, a), a[2] * dot(w, a)]), l = Math.hypot(wp[0], wp[1], wp[2]);
@@ -66,9 +66,9 @@ function legRom(fr, side, hip, kn, foot) {
   const t = unit(sub(kn, hip)), w = unit(sub(foot, kn)), tu = dot(t, fr.up), out = dot(t, fr.right) * side, tf = dot(t, fr.front);
   let v = 0;
   v += Math.max(0, -tf - Math.sin(20 * RAD));
-  const ff = Math.max(0, tf) / Math.hypot(tf, out, 1e-6), lim = (65 + 55 * ff * ff) * RAD;
+  const az = Math.atan2(Math.abs(out), Math.max(0, tf)) / (Math.PI / 2), lim = (120 - 60 * az * az) * RAD;
   v += Math.max(0, Math.acos(Math.max(-1, Math.min(1, -tu))) - lim);
-  v += Math.max(0, -out - (0.35 + 0.3 * Math.max(0, tf)));
+  v += Math.max(0, -out - (0.5 + 0.2 * Math.max(0, tf)));
   {
     const k = dot(w, t), wp = [w[0] - t[0] * k, w[1] - t[1] * k, w[2] - t[2] * k], l = Math.hypot(wp[0], wp[1], wp[2]);
     if (l > 0.2) {
@@ -103,7 +103,7 @@ function buildSkeleton(pelvis, bodyZ, lean, ends, fall) {
   const up = fall ? fall.up : [Math.sin(lean), Math.cos(lean), 0], rt = fall ? fall.right : [Math.cos(lean), -Math.sin(lean), 0];
   const P = [pelvis.x, pelvis.y, bodyZ];
   const neck = fall ? [P[0] + up[0] * TORSO, P[1] + up[1] * TORSO, P[2] + up[2] * TORSO] : [P[0] + up[0] * TORSO, P[1] + up[1] * TORSO, shoulderZ(bodyZ)];
-  const head = [neck[0] + up[0] * (HEAD_R + 0.06), neck[1] + up[1] * (HEAD_R + 0.06), neck[2] + up[2] * (HEAD_R + 0.06)];
+  const head = [neck[0] + up[0] * (HEAD_R + 0.09), neck[1] + up[1] * (HEAD_R + 0.09), neck[2] + up[2] * (HEAD_R + 0.09)];
   const sh = (s) => [neck[0] + rt[0] * SHOULDER_HALF * s, neck[1] + rt[1] * SHOULDER_HALF * s, neck[2] + rt[2] * SHOULDER_HALF * s];
   const hp = (s) => [P[0] + rt[0] * HIP_HALF * s, P[1] + rt[1] * HIP_HALF * s, P[2] + rt[2] * HIP_HALF * s];
   const shoulder = { l: sh(-1), r: sh(1) }, hip = { l: hp(-1), r: hp(1) };

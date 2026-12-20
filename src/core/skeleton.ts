@@ -4,7 +4,7 @@ import { Limb, Vec } from './types.js';
 import { ARM, HIP_HALF, LEG, SHOULDER_HALF, TORSO, HEAD_R, shoulderZ } from './body.js';
 
 export type V3 = [number, number, number];
-export const UPPER_ARM = 0.32, FOREARM = ARM - UPPER_ARM, THIGH = 0.43, SHIN = LEG - THIGH;
+export const UPPER_ARM = 0.32, FOREARM = ARM - UPPER_ARM, THIGH = 0.42, SHIN = LEG - THIGH;
 const MIN_Z = 0.05; // 關節不能穿進牆裡
 
 export interface Skeleton {
@@ -72,8 +72,8 @@ function frontOf(fr: Frame, dir: V3): V3 {
 function armRom(fr: Frame, side: number, sh: V3, el: V3, hand: V3): number {
   const a = unit(sub(el, sh)), w = unit(sub(hand, el)), au = dot(a, fr.up), out = dot(a, fr.right) * side, af = dot(a, fr.front);
   let v = 0;
-  // 肩：上臂往身後伸的極限——手臂垂著時約 50°，平舉時約 25°，舉過頭時約 15°
-  v += Math.max(0, -af - Math.sin((au > 0 ? 25 - 10 * au : 25 - 25 * au) * RAD));
+  // 肩：上臂往身後伸的極限——手臂垂著時約 55°，平舉時（水平外展）約 35°，舉過頭時約 15°
+  v += Math.max(0, -af - Math.sin((35 - 20 * au) * RAD)); // 垂著 55°、平舉 35°、舉過頭 15°
   // 肩：上臂往身體另一側收（內收）——要在身體前面才收得過去，不能穿過胸口
   v += Math.max(0, -out - (0.25 + 0.6 * Math.max(0, af)));
   // 肘：只能往上臂的正面彎，加上肩關節內外旋各約 90°，所以前臂可以朝正面左右各 100° 以內，不能往上臂的背面折。上臂舉過頭附近時旋轉的餘裕很大，不限
@@ -86,11 +86,11 @@ function legRom(fr: Frame, side: number, hip: V3, kn: V3, foot: V3): number {
   let v = 0;
   // 髖：大腿往後伸最多約 20°
   v += Math.max(0, -tf - Math.sin(20 * RAD));
-  // 髖：大腿抬多高。純往側邊開（寬跨）最多離垂直 65°；往前抬最多 120°；斜前方在兩者之間
-  const ff = Math.max(0, tf) / Math.hypot(tf, out, 1e-6), lim = (65 + 55 * ff * ff) * RAD;
+  // 髖：大腿抬多高。往前抬（屈曲）最多 120°；純往側邊開（外展加外旋）最多 60°；斜前方連續變化：上限 = 120 − 60 ×（偏離正前方的角度 ÷ 90°）²
+  const az = Math.atan2(Math.abs(out), Math.max(0, tf)) / (Math.PI / 2), lim = (120 - 60 * az * az) * RAD;
   v += Math.max(0, Math.acos(Math.max(-1, Math.min(1, -tu))) - lim);
   // 髖：大腿往另一側收（內收）約 20°，往前抬時可以多一點
-  v += Math.max(0, -out - (0.35 + 0.3 * Math.max(0, tf)));
+  v += Math.max(0, -out - (0.5 + 0.2 * Math.max(0, tf))); // 內收約 30°
   // 膝：單向鉸鏈，小腿只能往大腿的「背面」收。髖關節能轉的量有限：大腿垂著時，小腿只能在正後方左右各約 45° 以內（不能往側邊或往前折）；
   // 大腿往外、往前抬起來時，髖可以外旋，小腿可以從「背面」一路轉到「朝下」（青蛙腿、高抬腳踩點）。所以允許的方向 = 背面到朝下這一段，左右各 45°
   {
@@ -142,7 +142,7 @@ export function buildSkeleton(pelvis: Vec, bodyZ: number, lean: number, ends: Re
   const up: V3 = fall ? fall.up : [Math.sin(lean), Math.cos(lean), 0], rt: V3 = fall ? fall.right : [Math.cos(lean), -Math.sin(lean), 0];
   const P: V3 = [pelvis.x, pelvis.y, bodyZ];
   const neck: V3 = fall ? [P[0] + up[0] * TORSO, P[1] + up[1] * TORSO, P[2] + up[2] * TORSO] : [P[0] + up[0] * TORSO, P[1] + up[1] * TORSO, shoulderZ(bodyZ)];
-  const head: V3 = [neck[0] + up[0] * (HEAD_R + 0.06), neck[1] + up[1] * (HEAD_R + 0.06), neck[2] + up[2] * (HEAD_R + 0.06)];
+  const head: V3 = [neck[0] + up[0] * (HEAD_R + 0.09), neck[1] + up[1] * (HEAD_R + 0.09), neck[2] + up[2] * (HEAD_R + 0.09)];
   const sh = (s: number): V3 => [neck[0] + rt[0] * SHOULDER_HALF * s, neck[1] + rt[1] * SHOULDER_HALF * s, neck[2] + rt[2] * SHOULDER_HALF * s];
   const hp = (s: number): V3 => [P[0] + rt[0] * HIP_HALF * s, P[1] + rt[1] * HIP_HALF * s, P[2] + rt[2] * HIP_HALF * s];
   const shoulder = { l: sh(-1), r: sh(1) }, hip = { l: hp(-1), r: hp(1) };
