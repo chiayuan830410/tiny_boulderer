@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../../src/core/types.ts"],
+  "sourcesContent": ["// \u5171\u7528\u578B\u5225\u3002\u5EA7\u6A19\u55AE\u4F4D\u662F\u516C\u5C3A\uFF0Cx \u5411\u53F3\u3001y \u5411\u4E0A\uFF0C\u539F\u9EDE\u5728\u7246\u9762\u5DE6\u4E0B\u89D2\nexport interface Vec { x: number; y: number }\n\nexport type HoldType = 'jug' | 'edge' | 'crimp' | 'sloper' | 'pinch' | 'pocket' | 'foot';\n\nexport interface Hold {\n  id: number;\n  x: number;\n  y: number;\n  type: HoldType;\n  start?: boolean; // \u8D77\u6500\u9EDE\n  top?: boolean;   // Top \u9EDE\n}\n\nexport interface Wall {\n  width: number;\n  height: number;\n  angle: number; // \u7246\u9762\u89D2\u5EA6\uFF08\u5EA6\uFF09\uFF1A\u8CA0\u7684\u662F slab\u30010 \u5782\u76F4\u3001\u6B63\u7684\u662F\u5916\u50BE\u3002\u7B2C 3 \u6B65\u624D\u6703\u7528\u5230\n  holds: Hold[];\n}\n\nexport type Limb = 'lh' | 'rh' | 'lf' | 'rf';\nexport const LIMBS: Limb[] = ['lh', 'rh', 'lf', 'rf'];\nexport const isHand = (l: Limb): boolean => l === 'lh' || l === 'rh';\n\nexport type Contact =\n  | { kind: 'hold'; id: number }\n  | { kind: 'ground'; x: number }\n  | { kind: 'free' };\n\nexport type Points = Partial<Record<Limb, Vec>>;\n"],
+  "mappings": "AAsBO,MAAM,QAAgB,CAAC,MAAM,MAAM,MAAM,IAAI;AAC7C,MAAM,SAAS,CAAC,MAAqB,MAAM,QAAQ,MAAM;",
+  "names": []
+}

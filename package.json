@@ -1,0 +1,16 @@
+{
+  "name": "tiny_boulderer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node build.mjs && node --test test/core.test.mjs",
+    "e2e": "node build.mjs && node test/e2e.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0",
+    "playwright-core": "^1.48.0"
+  }
+}

@@ -1,0 +1,217 @@
+import { isHand } from "../core/types.js?v=d2f3352d19";
+import { jointsOf, limbSide, twoBone } from "../core/body.js?v=d2f3352d19";
+import { SHAKE_R, attached, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=d2f3352d19";
+const PPM = 48;
+const GROUND_PX = 12;
+const C = {
+  wall: "#cdb892",
+  wallDark: "#bda67d",
+  seam: "#a8916a",
+  nut: "#b39c74",
+  mat: "#2f4a6b",
+  matTop: "#3d5f88",
+  shirt: "#d9483b",
+  shorts: "#2c3a55",
+  skin: "#efc19a",
+  hair: "#2b1d14",
+  shoe: "#1c1c1c",
+  chalk: "#ffffff",
+  a: "#f2c230",
+  b: "#c1901a",
+  c: "#ffe27a",
+  k: "#5b4310"
+};
+const SPRITES = {
+  jug: [".kkkkkkk.", "kbbbbbbbk", "kaaaaaaak", "kacccaaak", ".kaaaaak.", "..kkkkk.."],
+  edge: ["kkkkkkk", "kcccaak", "kaaaabk", ".kkkkk."],
+  crimp: ["kkkkkk", "kcaabk", ".kkkk."],
+  sloper: ["..kkkkk..", ".kccaaak.", "kccaaaaak", "kcaaaaabk", "kaaaaabbk", ".kaabbbk.", "..kkkkk.."],
+  pinch: [".kk.", "kcak", "kcak", "kcak", "kaak", "kaak", "kabk", "kabk", ".kk."],
+  pocket: [".kkkkk.", "kccaaak", "kakkkak", "kakkkak", "kaaaabk", "kaabbbk", ".kkkkk."],
+  foot: [".kk.", "kcak", "kabk", ".kk."]
+};
+const FONT = {
+  T: ["###", ".#.", ".#.", ".#.", ".#."],
+  O: ["###", "#.#", "#.#", "#.#", "###"],
+  P: ["###", "#.#", "###", "#..", "#.."]
+};
+class Renderer {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.bg = null;
+    this.bgKey = "";
+  }
+  bufferSize(s, v) {
+    return { w: Math.round(v.w * PPM), h: Math.round(s.wall.height * PPM) + GROUND_PX };
+  }
+  px(v, x) {
+    return Math.round((x - v.x0) * PPM);
+  }
+  py(s, y) {
+    return Math.round((s.wall.height - y) * PPM);
+  }
+  rect(g, x, y, w, h, col) {
+    g.fillStyle = col;
+    g.fillRect(x, y, w, h);
+  }
+  line(g, x0, y0, x1, y1, w, col) {
+    g.fillStyle = col;
+    const o = Math.floor(w / 2);
+    let dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
+    for (let n = 0; n < 2e3; n++) {
+      g.fillRect(x0 - o, y0 - o, w, w);
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) {
+        err += dy;
+        x0 += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        y0 += sy;
+      }
+    }
+  }
+  disc(g, cx, cy, r, col) {
+    g.fillStyle = col;
+    for (let y = -r; y <= r; y++) {
+      const half = Math.floor(Math.sqrt(r * r + r * 0.6 - y * y));
+      g.fillRect(cx - half, cy + y, half * 2 + 1, 1);
+    }
+  }
+  sprite(g, rows, cx, cy) {
+    const w = rows[0].length, h = rows.length, x0 = cx - Math.floor(w / 2), y0 = cy - Math.floor(h / 2);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const ch = rows[y][x];
+      if (ch === ".") continue;
+      g.fillStyle = C[ch];
+      g.fillRect(x0 + x, y0 + y, 1, 1);
+    }
+  }
+  text(g, str, x, y, col) {
+    g.fillStyle = col;
+    for (const ch of str) {
+      const f = FONT[ch];
+      if (f) {
+        for (let r = 0; r < 5; r++) for (let c = 0; c < 3; c++) if (f[r][c] === "#") g.fillRect(x + c, y + r, 1, 1);
+      }
+      x += 4;
+    }
+  }
+  box(h) {
+    const r = SPRITES[h.type];
+    return { w: r[0].length, h: r.length };
+  }
+  outline(g, s, v, h, col, pad) {
+    const b = this.box(h), x = this.px(v, h.x) - Math.floor(b.w / 2) - pad, y = this.py(s, h.y) - Math.floor(b.h / 2) - pad, w = b.w + pad * 2, hh = b.h + pad * 2;
+    g.fillStyle = col;
+    g.fillRect(x, y, w, 1);
+    g.fillRect(x, y + hh - 1, w, 1);
+    g.fillRect(x, y, 1, hh);
+    g.fillRect(x + w - 1, y, 1, hh);
+  }
+  background(s, v, w, h) {
+    const key = `${w}x${h}@${v.x0}`;
+    if (this.bg && this.bgKey === key) return this.bg;
+    const cv = document.createElement("canvas");
+    cv.width = w;
+    cv.height = h;
+    const g = cv.getContext("2d");
+    const wallH = h - GROUND_PX;
+    this.rect(g, 0, 0, w, wallH, C.wall);
+    const panel = Math.round(1.25 * PPM);
+    for (let X = 0; X <= s.wall.width * PPM; X += panel) {
+      const x = X - Math.round(v.x0 * PPM);
+      this.rect(g, x, 0, 1, wallH, C.seam);
+      this.rect(g, x + 1, 0, 1, wallH, C.wallDark);
+    }
+    for (let y = wallH - panel; y > 0; y -= panel) this.rect(g, 0, y, w, 1, C.seam);
+    for (let Y = 6; Y < wallH; Y += 12) for (let X = 6; X < s.wall.width * PPM; X += 12) this.rect(g, X - Math.round(v.x0 * PPM), Y, 1, 1, C.nut);
+    this.rect(g, 0, wallH, w, GROUND_PX, C.mat);
+    this.rect(g, 0, wallH, w, 2, C.matTop);
+    for (const hd of s.wall.holds) {
+      const x = this.px(v, hd.x), y = this.py(s, hd.y), b = this.box(hd);
+      this.sprite(g, SPRITES[hd.type], x, y);
+      if (hd.start) {
+        const tx = x + Math.ceil(b.w / 2) + 1, ty = y + Math.floor(b.h / 2);
+        for (let i = 0; i < 4; i++) {
+          this.rect(g, tx + i, ty - i, 1, 1, "#fff");
+          this.rect(g, tx + 3 + i, ty - i, 1, 1, "#fff");
+        }
+      }
+      if (hd.top) {
+        const ty = y - Math.floor(b.h / 2) - 9;
+        this.rect(g, x - 7, ty - 1, 15, 7, "#d22b2b");
+        this.text(g, "TOP", x - 5, ty, "#fff");
+      }
+    }
+    this.bg = cv;
+    this.bgKey = key;
+    return cv;
+  }
+  pumpColor(p) {
+    const t = Math.min(1, p / 100), mix = (a, b) => Math.round(a + (b - a) * t);
+    return `rgb(${mix(239, 216)},${mix(193, 42)},${mix(154, 42)})`;
+  }
+  draw(s, v, t, bodyGrab) {
+    const g = this.ctx, { w, h } = this.bufferSize(s, v);
+    g.drawImage(this.background(s, v, w, h), 0, 0);
+    const P = (p) => [this.px(v, p.x), this.py(s, p.y)];
+    if (s.drag) {
+      const limb = s.drag.limb;
+      for (const hd of reachableHolds(s, limb)) this.outline(g, s, v, hd, "#ffffff", 2);
+      const near = nearestHold(s, limb, s.drag.target);
+      if (near) this.outline(g, s, v, near, canReach(s, limb, { x: near.x + limbSide(limb) * 0.03, y: near.y }) ? "#37e0ff" : "#ff4040", 3);
+      if (isHand(limb) && s.phase === "climb") {
+        const z = shakeZone(s, limb), [zx, zy] = P(z), r = Math.round(SHAKE_R * PPM);
+        const inside = Math.hypot(s.drag.target.x - z.x, s.drag.target.y - z.y) <= SHAKE_R;
+        g.fillStyle = inside ? "#37e0ff" : "#ffffff";
+        for (let a = 0; a < 24; a += inside ? 1 : 2) {
+          const an = a / 24 * Math.PI * 2 + t * 1.5;
+          g.fillRect(Math.round(zx + Math.cos(an) * r), Math.round(zy + Math.sin(an) * r), 1, 1);
+        }
+      }
+    }
+    const pts = attached(s), j = jointsOf(s.pelvis, pts);
+    const ends = { lh: limbEnd(s, "lh", t), rh: limbEnd(s, "rh", t), lf: limbEnd(s, "lf", t), rf: limbEnd(s, "rf", t) };
+    for (const l of ["lf", "rf"]) {
+      const k = twoBone(j[l], ends[l], 0.43, 0.42, limbSide(l));
+      const [ax, ay] = P(j[l]), [mx, my] = P(k.mid), [ex, ey] = P(k.end);
+      this.line(g, ax, ay, mx, my, 3, C.shorts);
+      this.line(g, mx, my, ex, ey, 2, C.skin);
+      this.rect(g, ex - 1, ey - 1, 3, 2, C.shoe);
+    }
+    const [plx, ply] = P(j.lf), [prx, pry] = P(j.rf), [slx, sly] = P(j.lh), [srx, sry] = P(j.rh), [px, py] = P(s.pelvis), [nx, ny] = P(j.neck);
+    this.line(g, px, py, nx, ny, 5, C.shirt);
+    this.line(g, slx, sly, srx, sry, 3, C.shirt);
+    this.line(g, plx, ply, prx, pry, 4, C.shorts);
+    for (const l of ["lh", "rh"]) {
+      const k = twoBone(j[l], ends[l], 0.32, 0.35, -limbSide(l));
+      const [ax, ay] = P(j[l]), [mx, my] = P(k.mid), [ex, ey] = P(k.end);
+      this.line(g, ax, ay, mx, my, 2, C.skin);
+      this.line(g, mx, my, ex, ey, 2, this.pumpColor(s.pump[l]));
+      this.rect(g, ex - 1, ey - 1, 2, 2, C.chalk);
+    }
+    const [hx, hy] = P(j.head);
+    this.rect(g, nx - 1, ny - 2, 2, 3, C.skin);
+    this.disc(g, hx, hy, 4, C.hair);
+    if (s.mode === "manual" && (s.phase === "pre" || s.phase === "climb")) {
+      const cx = Math.round((px + nx) / 2), cy = Math.round((py + ny) / 2), col = bodyGrab ? "#37e0ff" : "#ffffff";
+      this.rect(g, cx - 3, cy, 7, 1, col);
+      this.rect(g, cx, cy - 3, 1, 7, col);
+    }
+    if (s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) {
+      const [tx, ty] = P(s.drag.target);
+      for (let i = -2; i <= 2; i++) {
+        this.rect(g, tx + i, ty + i, 1, 1, "#ff4040");
+        this.rect(g, tx + i, ty - i, 1, 1, "#ff4040");
+      }
+    }
+  }
+}
+export {
+  GROUND_PX,
+  PPM,
+  Renderer
+};
+//# sourceMappingURL=draw.js.map

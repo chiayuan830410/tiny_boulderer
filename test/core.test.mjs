@@ -1,0 +1,98 @@
+// 規則測試：npm test
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { testWall } from '../js/core/wall.js';
+import { newState, beginDrag, endDrag, step, canReach, contactPos, canPick } from '../js/core/sim.js';
+import { autoPelvis } from '../js/core/body.js';
+
+const place = (s, limb, id) => { const h = s.wall.holds[id]; assert.ok(beginDrag(s, limb, h), `拿得起 ${limb}`); s.drag.target = { x: h.x, y: h.y }; endDrag(s); return s.contacts[limb].kind === 'hold' && s.contacts[limb].id === id; };
+const run = (s, sec) => { for (let i = 0; i < sec * 60 && s.phase === 'climb'; i++) step(s, 1 / 60); };
+const starts = w => ({ hands: w.holds.filter(h => h.start && h.type !== 'foot').map(h => h.id), feet: w.holds.filter(h => h.start && h.type === 'foot').map(h => h.id) });
+
+function startClimb(s) {
+  const { hands, feet } = starts(s.wall);
+  assert.ok(place(s, 'lh', hands[0])); assert.ok(place(s, 'rh', hands[1]));
+  assert.ok(place(s, 'lf', feet[0])); assert.ok(place(s, 'rf', feet[1]));
+}
+
+test('起攀前只能放起攀點；四肢都在起攀點才開始', () => {
+  const s = newState(testWall());
+  assert.equal(s.phase, 'pre');
+  assert.equal(place(s, 'lh', 2), false, '起攀前不能抓非起攀點');
+  startClimb(s);
+  assert.equal(s.phase, 'climb');
+  assert.equal(s.attempts, 1);
+});
+
+test('手不能抓腳點；只剩一隻手時拿不起來', () => {
+  const s = newState(testWall());
+  startClimb(s);
+  const footId = s.wall.holds.find(h => h.type === 'foot' && !h.start).id;
+  assert.equal(place(s, 'rh', footId), false);
+  s.contacts.rh = { kind: 'free' };
+  assert.equal(canPick(s, 'lh'), false);
+  assert.equal(canPick(s, 'rh'), true);
+});
+
+test('不動也會 pump；岩點越難漲越快；pump 爆了會脫手、雙手都脫就掉落', () => {
+  const s = newState(testWall());
+  startClimb(s);
+  run(s, 5);
+  assert.ok(s.pump.rh > s.pump.lh, '右手在 edge、左手在 jug，右手應該比較 pump');
+  s.pump.lh = 99.99; s.pump.rh = 99.99; s.contacts.lf = { kind: 'free' }; s.contacts.rf = { kind: 'free' };
+  run(s, 20);
+  assert.equal(s.phase, 'fall');
+});
+
+test('甩手會回復 pump，另一隻手負擔變重', () => {
+  const s = newState(testWall());
+  startClimb(s);
+  run(s, 1);
+  const before = s.load.lh;
+  s.pump.rh = 60; s.contacts.rh = { kind: 'free' };
+  run(s, 3);
+  assert.ok(s.pump.rh < 45);
+  assert.ok(s.load.lh > before * 1.5);
+});
+
+test('雙手在 Top 點穩住 3 秒才算完攀', () => {
+  const s = newState(testWall());
+  startClimb(s);
+  const top = s.wall.holds.find(h => h.top).id;
+  s.contacts.lh = { kind: 'hold', id: top }; s.contacts.rh = { kind: 'hold', id: top };
+  s.contacts.lf = { kind: 'hold', id: 5 }; s.contacts.rf = { kind: 'hold', id: 5 };
+  run(s, 2.5); assert.equal(s.phase, 'climb');
+  run(s, 1); assert.equal(s.phase, 'top');
+});
+
+test('測試牆爬得完（自動模式下搜尋得到從起攀到 Top 的走法）', () => {
+  const w = testWall();
+  const s = newState(w);
+  const { hands, feet } = starts(w);
+  const handHolds = w.holds.filter(h => h.type !== 'foot').map(h => h.id);
+  const allHolds = w.holds.map(h => h.id);
+  const top = w.holds.find(h => h.top).id;
+  const pos = (l, id) => contactPos(s, l, { kind: 'hold', id });
+  const feasible = st => autoPelvis({ lh: pos('lh', st[0]), rh: pos('rh', st[1]), lf: pos('lf', st[2]), rf: pos('rf', st[3]) }).err < 0.015;
+  const key = st => st.join(',');
+  const first = [hands[0], hands[1], feet[0], feet[1]];
+  assert.ok(feasible(first), '起攀姿勢要搆得到');
+  const seen = new Map([[key(first), null]]);
+  let queue = [first], found = null;
+  while (queue.length && !found) {
+    const next = [];
+    for (const st of queue) {
+      if (st[0] === top && st[1] === top) { found = st; break; }
+      for (let i = 0; i < 4; i++) for (const id of i < 2 ? handHolds : allHolds) {
+        if (id === st[i]) continue;
+        const n = st.slice(); n[i] = id;
+        if (seen.has(key(n)) || !feasible(n)) continue;
+        seen.set(key(n), st); next.push(n);
+      }
+    }
+    queue = next;
+  }
+  assert.ok(found, '找不到完攀的走法');
+  let moves = 0; for (let c = found; seen.get(key(c)); c = seen.get(key(c))) moves++;
+  console.log(`  最少 ${moves} 個動作完攀，搜尋了 ${seen.size} 種姿勢`);
+});

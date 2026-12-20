@@ -1,0 +1,244 @@
+// 遊戲規則：起攀、移動手腳、體力、完攀、掉落（SPEC 第 4、7、9、13 節）。純邏輯，不碰畫面
+import { Contact, Hold, LIMBS, Limb, Points, Vec, Wall, isHand } from './types.js';
+import { ARM, autoPelvis, dist, jointsOf, limbSide, project, reachFrom } from './body.js';
+import { HOLD_DIFF } from './wall.js';
+
+export const SNAP = 0.14;          // 放開時離岩點多近會吸附
+export const TOP_HOLD_SECONDS = 3; // 完攀要穩住幾秒
+export const SHAKE_R = 0.22;       // 甩手圈的半徑
+
+// 體力數值（SPEC 13.6）
+const SHARE_BY_FEET = [1, 0.55, 0.35]; // 0／1／2 隻腳踩著時，手承受的體重比例
+const PUMP_K = 16;
+const PUMP_RECOVER = 0.9;
+const SHAKE_RECOVER = 7;
+const DRAG_RECOVER = 2;
+const STAMINA_PER_SEC = 0.5;
+const STAMINA_PER_MOVE = 1.2;
+
+export type Phase = 'pre' | 'climb' | 'top' | 'fall';
+export type Mode = 'auto' | 'manual';
+
+export interface Drag { limb: Limb; from: Contact; target: Vec }
+
+export interface State {
+  wall: Wall;
+  phase: Phase;
+  mode: Mode;
+  contacts: Record<Limb, Contact>;
+  pelvis: Vec;
+  drag: Drag | null;
+  pump: { lh: number; rh: number };
+  stamina: number;
+  time: number;      // 這一趟爬了幾秒
+  topTimer: number;  // 雙手在 Top 點上穩了幾秒
+  attempts: number;
+  moves: number;
+  fallReason: string;
+  load: { lh: number; rh: number }; // 每隻手目前承受的體重比例（給畫面顯示用）
+}
+
+export function newState(wall: Wall, mode: Mode = 'auto', attempts = 0): State {
+  const cx = wall.holds.filter(h => h.start).reduce((s, h) => s + h.x, 0) / Math.max(1, wall.holds.filter(h => h.start).length) || wall.width / 2;
+  const s: State = {
+    wall, phase: 'pre', mode,
+    contacts: { lh: { kind: 'free' }, rh: { kind: 'free' }, lf: { kind: 'ground', x: cx - 0.15 }, rf: { kind: 'ground', x: cx + 0.15 } },
+    pelvis: { x: cx, y: 0.82 }, drag: null,
+    pump: { lh: 0, rh: 0 }, stamina: 100, time: 0, topTimer: 0, attempts, moves: 0, fallReason: '',
+    load: { lh: 0, rh: 0 },
+  };
+  s.pelvis = autoPelvis(attached(s)).p;
+  return s;
+}
+
+const holdOf = (s: State, id: number): Hold => s.wall.holds[id];
+
+/** 肢體放在某個接觸點時的實際位置（同一顆點上的左右手腳稍微錯開） */
+export function contactPos(s: State, limb: Limb, c: Contact): Vec | null {
+  if (c.kind === 'hold') { const h = holdOf(s, c.id); return { x: h.x + limbSide(limb) * 0.03, y: h.y }; }
+  if (c.kind === 'ground') return { x: c.x, y: 0 };
+  return null;
+}
+
+/** 目前真的撐著身體的手腳位置（拖在半空的那一肢不算） */
+export function attached(s: State): Points {
+  const pts: Points = {};
+  for (const l of LIMBS) {
+    if (s.drag && s.drag.limb === l) continue;
+    const p = contactPos(s, l, s.contacts[l]);
+    if (p) pts[l] = p;
+  }
+  return pts;
+}
+
+function allowed(s: State, limb: Limb, h: Hold): boolean {
+  if (isHand(limb) && h.type === 'foot') return false;
+  if (s.phase === 'pre' && !h.start) return false;
+  return true;
+}
+
+/** 這一肢放到某一點，身體搆不搆得到 */
+export function canReach(s: State, limb: Limb, target: Vec): boolean {
+  const pts = attached(s);
+  delete pts[limb];
+  if (s.mode === 'manual') return reachFrom(s.pelvis, pts, limb, target);
+  return autoPelvis({ ...pts, [limb]: target }).err < 0.015;
+}
+
+/** 拖著這一肢時，哪些岩點可以放 */
+export function reachableHolds(s: State, limb: Limb): Hold[] {
+  return s.wall.holds.filter(h => allowed(s, limb, h) && canReach(s, limb, { x: h.x + limbSide(limb) * 0.03, y: h.y }));
+}
+
+export function nearestHold(s: State, limb: Limb, p: Vec): Hold | null {
+  let best: Hold | null = null, bd = SNAP;
+  for (const h of s.wall.holds) {
+    if (!allowed(s, limb, h)) continue;
+    const d = dist(h, p);
+    if (d < bd) { bd = d; best = h; }
+  }
+  return best;
+}
+
+/** 甩手圈的位置：身體旁邊、骨盆外側 */
+export function shakeZone(s: State, limb: Limb): Vec {
+  return { x: s.pelvis.x + limbSide(limb) * 0.38, y: s.pelvis.y + 0.05 };
+}
+
+const handsOnHolds = (s: State): Limb[] => (['lh', 'rh'] as Limb[]).filter(l => s.contacts[l].kind === 'hold' && !(s.drag && s.drag.limb === l));
+
+/** 這一肢現在能不能拿起來 */
+export function canPick(s: State, limb: Limb): boolean {
+  if (s.phase !== 'pre' && s.phase !== 'climb') return false;
+  if (s.drag) return false;
+  // 牆上只剩這一隻手抓著時拿不起來
+  if (s.phase === 'climb' && isHand(limb) && s.contacts[limb].kind === 'hold' && handsOnHolds(s).length === 1) return false;
+  return true;
+}
+
+export function beginDrag(s: State, limb: Limb, p: Vec): boolean {
+  if (!canPick(s, limb)) return false;
+  s.drag = { limb, from: s.contacts[limb], target: p };
+  return true;
+}
+
+export function dragTo(s: State, p: Vec): void {
+  if (s.drag) s.drag.target = p;
+}
+
+export function endDrag(s: State): void {
+  const d = s.drag;
+  if (!d) return;
+  const { limb, from, target } = d;
+  const h = nearestHold(s, limb, target);
+  let next: Contact = from;
+  if (h && canReach(s, limb, { x: h.x + limbSide(limb) * 0.03, y: h.y })) {
+    next = { kind: 'hold', id: h.id };
+  } else if (isHand(limb) && s.phase === 'climb' && dist(target, shakeZone(s, limb)) <= SHAKE_R) {
+    next = { kind: 'free' }; // 放手甩手
+  } else if (!isHand(limb) && s.phase === 'pre' && target.y < 0.25) {
+    const x = Math.max(0.2, Math.min(s.wall.width - 0.2, target.x));
+    if (canReach(s, limb, { x, y: 0 })) next = { kind: 'ground', x };
+  }
+  s.drag = null;
+  const moved = next.kind !== from.kind || (next.kind === 'hold' && from.kind === 'hold' && next.id !== from.id);
+  s.contacts[limb] = next;
+  if (moved && next.kind === 'hold') {
+    s.moves++;
+    if (s.phase === 'climb') s.stamina = Math.max(0, s.stamina - STAMINA_PER_MOVE);
+  }
+  // 雙手雙腳都在起攀點上 → 起攀
+  if (s.phase === 'pre' && LIMBS.every(l => { const c = s.contacts[l]; return c.kind === 'hold' && holdOf(s, c.id).start; })) {
+    s.phase = 'climb';
+    s.attempts++;
+    s.time = 0;
+  }
+}
+
+/** 手動模式：把身體拖到某個位置（會被抓著的手腳拉住） */
+export function moveBody(s: State, p: Vec): void {
+  if (s.mode !== 'manual' || (s.phase !== 'pre' && s.phase !== 'climb')) return;
+  s.pelvis = project(p, attached(s)).p;
+}
+
+export function setMode(s: State, m: Mode): void {
+  s.mode = m;
+}
+
+/** 每隻手承受的體重比例 */
+function handLoads(s: State, pts: Points): { lh: number; rh: number } {
+  const out = { lh: 0, rh: 0 };
+  const hs = (['lh', 'rh'] as const).filter(l => pts[l] && s.contacts[l].kind === 'hold');
+  if (!hs.length) return out;
+  const fs = (['lf', 'rf'] as const).filter(l => pts[l]);
+  let share = SHARE_BY_FEET[fs.length];
+  if (fs.length) {
+    const xs = fs.map(l => pts[l]!.x);
+    const lo = Math.min(...xs) - 0.15, hi = Math.max(...xs) + 0.15;
+    const off = Math.max(0, lo - s.pelvis.x, s.pelvis.x - hi);
+    share = Math.min(1, share + off * 0.8);
+  }
+  const w = hs.map(l => 1 / (Math.abs(pts[l]!.x - s.pelvis.x) + 0.15));
+  const sum = w.reduce((a, b) => a + b, 0);
+  hs.forEach((l, i) => { out[l] = (share * w[i]) / sum; });
+  return out;
+}
+
+function fall(s: State, reason: string): void {
+  s.phase = 'fall';
+  s.fallReason = reason;
+  s.drag = null;
+}
+
+export function step(s: State, dt: number): void {
+  // 身體位置
+  const pts = attached(s);
+  if (s.mode === 'auto') {
+    const withDrag: Points = { ...pts };
+    if (s.drag && canReach(s, s.drag.limb, s.drag.target)) withDrag[s.drag.limb] = s.drag.target;
+    const target = autoPelvis(withDrag).p;
+    const k = Math.min(1, dt * 10);
+    s.pelvis = project({ x: s.pelvis.x + (target.x - s.pelvis.x) * k, y: s.pelvis.y + (target.y - s.pelvis.y) * k }, pts).p;
+  } else {
+    s.pelvis = project(s.pelvis, pts).p;
+  }
+  if (s.phase !== 'climb') { s.load = { lh: 0, rh: 0 }; return; }
+
+  s.time += dt;
+  s.stamina = Math.max(0, s.stamina - STAMINA_PER_SEC * dt);
+  const fatigue = 1 + (1 - s.stamina / 100) * 0.8;
+  const recover = PUMP_RECOVER * (0.4 + 0.6 * (s.stamina / 100));
+  const loads = handLoads(s, pts);
+  s.load = loads;
+  const joints = jointsOf(s.pelvis, pts);
+  for (const l of ['lh', 'rh'] as const) {
+    const c = s.contacts[l];
+    let rate: number;
+    if (s.drag && s.drag.limb === l) rate = -DRAG_RECOVER;
+    else if (c.kind !== 'hold') rate = -SHAKE_RECOVER;
+    else {
+      const ext = Math.min(1, dist(joints[l], pts[l]!) / ARM);
+      const bend = 1 + 1.8 * Math.max(0, 0.92 - ext);
+      rate = PUMP_K * loads[l] * HOLD_DIFF[holdOf(s, c.id).type] * bend * fatigue - recover;
+    }
+    s.pump[l] = Math.max(0, Math.min(100, s.pump[l] + rate * dt));
+    if (s.pump[l] >= 100 && c.kind === 'hold' && !(s.drag && s.drag.limb === l)) s.contacts[l] = { kind: 'free' }; // pump 爆了，脫手
+  }
+  if (s.stamina <= 0) return fall(s, '體力耗盡');
+  if ((['lh', 'rh'] as Limb[]).every(l => s.contacts[l].kind !== 'hold')) return fall(s, '前臂 pump 爆了，脫手');
+
+  // 完攀：雙手都在 Top 點上穩住
+  const onTop = (['lh', 'rh'] as Limb[]).every(l => { const c = s.contacts[l]; return c.kind === 'hold' && !!holdOf(s, c.id).top && !(s.drag && s.drag.limb === l); });
+  s.topTimer = onTop ? s.topTimer + dt : 0;
+  if (s.topTimer >= TOP_HOLD_SECONDS) s.phase = 'top';
+}
+
+/** 肢體末端現在畫在哪裡（空著的手垂在身體旁邊；甩手時會晃） */
+export function limbEnd(s: State, limb: Limb, t = 0): Vec {
+  if (s.drag && s.drag.limb === limb) return s.drag.target;
+  const p = contactPos(s, limb, s.contacts[limb]);
+  if (p) return p;
+  const j = jointsOf(s.pelvis, attached(s))[limb];
+  const wob = s.phase === 'climb' && isHand(limb) ? Math.sin(t * 22) * 0.035 : 0;
+  return { x: j.x + limbSide(limb) * 0.1 + wob, y: j.y - (isHand(limb) ? 0.6 : 0.8) };
+}
