@@ -9,8 +9,6 @@ const HAND = {
 const FOOT_MU = 0.8, FOOT_HOOK = 0.3, FOOT_MAX = 2;
 const WALL_FOOT_MU = 0.7, WALL_HAND_MU = 0.5, WALL_HAND_MAX = 0.6;
 const HOLD_Z = 0.05;
-const ZC_MIN = 0.15, ZC_MAX = 0.65;
-const COM_UP = 0.15;
 const TOL = 0.03;
 function maxForce(s) {
   if (s.kind === "hand") return HAND[s.type ?? "edge"].max;
@@ -29,7 +27,7 @@ function rays(s) {
   if (type === "pinch") return [mk(0.6, 1, -h.pullIn), mk(0.6, -1, -h.pullIn), mk(0.6, 1, 0.3), mk(0.6, -1, 0.3)];
   return [mk(1, h.mu, -h.pullIn), mk(1, -h.mu, -h.pullIn), mk(1, h.mu, 0.5), mk(1, -h.mu, 0.5)];
 }
-function solveStatics(sup, cx, cy, angle) {
+function solveStatics(sup, cx, cy, angle, zc, hip = true) {
   const th = angle * Math.PI / 180, cg = Math.cos(th), sg = Math.sin(th);
   const cols = [], owner = [], dirs = [];
   sup.forEach((s, i) => {
@@ -40,12 +38,10 @@ function solveStatics(sup, cx, cy, angle) {
       dirs.push(g);
     }
   });
-  const nR = cols.length, iHip = nR, iZ = nR + 1, n = nR + 2;
-  cols.push([0, 0, 1, 0, 0, 0]);
-  cols.push([0, 0, 0, cg, 0, 0]);
-  const b = [0, cg, -sg, -ZC_MIN * cg, 0, 0];
+  const nR = cols.length, iHip = nR, n = nR + (hip ? 1 : 0);
+  if (hip) cols.push([0, 0, 1, 0, 0, 0]);
+  const b = [0, cg, -sg, -zc * cg, 0, 0];
   const hi = new Float64Array(n).fill(10);
-  hi[iZ] = ZC_MAX - ZC_MIN;
   const fmax = sup.map(maxForce), w = fmax.map((f) => 1 / (f * f));
   const RHO = 30, A = new Float64Array(n * 6);
   for (let j = 0; j < n; j++) for (let k = 0; k < 6; k++) A[j * 6 + k] = cols[j][k];
@@ -60,7 +56,7 @@ function solveStatics(sup, cx, cy, angle) {
   for (let round = 0; round < 4; round++) {
     Q.set(AtA);
     for (let i = 0; i < nR; i++) for (let j = 0; j < nR; j++) if (owner[i] === owner[j]) Q[i * n + j] += w[owner[i]] * (dirs[i][0] * dirs[j][0] + dirs[i][1] * dirs[j][1] + dirs[i][2] * dirs[j][2]);
-    Q[iHip * n + iHip] += 0.05;
+    if (hip) Q[iHip * n + iHip] += 0.05;
     for (let i = 0; i < n; i++) Q[i * n + i] += 1e-6;
     x.fill(0);
     u.fill(0);
@@ -112,7 +108,7 @@ function solveStatics(sup, cx, cy, angle) {
     if (!over || res > TOL) break;
   }
   const overload = Math.max(0, ...effort.map((e) => e - 1));
-  const out = { ok: res <= TOL && overload <= 0.02, residual: res, overload, zc: ZC_MIN + x[iZ], force: {}, effort: {} };
+  const out = { ok: res <= TOL && overload <= 0.02, residual: res, overload, zc, force: {}, effort: {} };
   sup.forEach((s, i) => {
     out.force[s.limb] = force[i];
     out.effort[s.limb] = effort[i];
@@ -120,11 +116,8 @@ function solveStatics(sup, cx, cy, angle) {
   return out;
 }
 export {
-  COM_UP,
   HAND,
   HOLD_Z,
-  ZC_MAX,
-  ZC_MIN,
   maxForce,
   solveStatics
 };

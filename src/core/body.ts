@@ -6,8 +6,20 @@ export const SHOULDER_HALF = 0.18;
 export const HIP_HALF = 0.1;
 export const ARM = 0.67;         // 肩到手
 export const LEG = 0.85;         // 髖到腳
-export const LEG_MIN = 0.2;      // 腳不能縮得比這更近
+export const LEG_MIN = 0.26;     // 膝蓋彎到底（夾角約 35°）時，腳離髖關節最近多少
 export const HEAD_R = 0.1;
+export const ARM_MIN = 0.2;      // 手肘彎到底（夾角約 35°）時，手離肩膀最近多少
+export const FOOT_HIGH = 0.3;    // 腳最多能踩到比髖關節高多少（髖關節彎曲的極限）
+export const BODY_Z_MIN = 0.15, BODY_Z_MAX = 0.65; // 骨盆離牆面的距離範圍（身體有厚度，貼不到牆）
+/** 肩膀離牆面多遠：身體坐出去時，上半身會往牆面傾 */
+export const shoulderZ = (bodyZ: number): number => 0.14 + 0.75 * (bodyZ - 0.14);
+/** 每一肢在牆面方向最遠、最近能伸多少（公尺）。沒給就用肢體全長和彎到底的長度 */
+export type Reach = Partial<Record<Limb, { max: number; min: number }>>;
+/** 關節離牆 jz、末端離牆 ez 時，肢體在牆面方向的伸展範圍（畢氏定理：立體長度固定，離牆的落差會吃掉一部分） */
+export function planarReach(limb: Limb, jz: number, ez: number): { max: number; min: number } {
+  const dz2 = (jz - ez) ** 2, near = isHand(limb) ? ARM_MIN : LEG_MIN;
+  return { max: Math.sqrt(Math.max(0.0025, limbLen(limb) ** 2 - dz2)), min: Math.sqrt(Math.max(0, near * near - dz2)) };
+}
 
 export const limbLen = (l: Limb): number => (isHand(l) ? ARM : LEG);
 const side = (l: Limb): number => (l === 'lh' || l === 'lf' ? -1 : 1);
@@ -48,7 +60,7 @@ export function jointsOf(pelvis: Vec, pts: Points, tilt?: number, width = 1): Jo
 }
 
 /** 把骨盆移到「所有抓著的手腳都搆得到」的位置；err 是還差多少公尺（0 = 完全搆得到） */
-export function project(pelvis: Vec, pts: Points): { p: Vec; err: number } {
+export function project(pelvis: Vec, pts: Points, reach: Reach = {}): { p: Vec; err: number } {
   const p = { x: pelvis.x, y: pelvis.y };
   const limbs = Object.keys(pts) as Limb[];
   const pass = (apply: boolean): number => {
@@ -57,13 +69,18 @@ export function project(pelvis: Vec, pts: Points): { p: Vec; err: number } {
       const t = pts[l]!;
       const j = jointsOf(p, pts)[l];
       const d = dist(j, t) || 1e-6;
-      const L = limbLen(l);
+      const L = reach[l]?.max ?? limbLen(l), near = reach[l]?.min ?? (isHand(l) ? ARM_MIN : LEG_MIN);
       let e = 0;
       if (d > L) e = d - L;
-      else if (!isHand(l) && d < LEG_MIN) e = d - LEG_MIN; // 負的：太近，往外推
+      else if (d < near) e = d - near; // 負的：太近（關節彎不下去了），往外推
       if (e !== 0) {
         worst = Math.max(worst, Math.abs(e));
         if (apply) { p.x += ((t.x - j.x) / d) * e * 0.6; p.y += ((t.y - j.y) / d) * e * 0.6; }
+      }
+      // 腳不能踩得比髖關節高太多：身體往上讓
+      if (!isHand(l) && t.y > 0.05) {
+        const hi = t.y - j.y - FOOT_HIGH;
+        if (hi > 0) { worst = Math.max(worst, hi); if (apply) p.y += hi * 0.6; }
       }
     }
     return worst;
@@ -81,15 +98,16 @@ export function autoTarget(pts: Points): Vec {
   return { x: 0, y: LEG };
 }
 
-export function autoPelvis(pts: Points): { p: Vec; err: number } {
-  return project(autoTarget(pts), pts);
+export function autoPelvis(pts: Points, reach: Reach = {}): { p: Vec; err: number } {
+  return project(autoTarget(pts), pts, reach);
 }
 
 /** 肢體在骨盆固定時搆不搆得到某一點（手動模式用） */
-export function reachFrom(pelvis: Vec, pts: Points, limb: Limb, target: Vec): boolean {
+export function reachFrom(pelvis: Vec, pts: Points, limb: Limb, target: Vec, reach: Reach = {}): boolean {
   const j = jointsOf(pelvis, { ...pts, [limb]: target })[limb];
   const d = dist(j, target);
-  return d <= limbLen(limb) + 0.01 && (isHand(limb) || d >= LEG_MIN - 0.01);
+  if (!isHand(limb) && target.y - j.y > FOOT_HIGH + 0.01) return false;
+  return d <= (reach[limb]?.max ?? limbLen(limb)) + 0.01 && d >= (reach[limb]?.min ?? (isHand(limb) ? ARM_MIN : LEG_MIN)) - 0.01;
 }
 
 /** 兩節骨頭的反向運動學：給關節和末端，回傳手肘／膝蓋的位置和實際末端（超出長度時會被拉回） */

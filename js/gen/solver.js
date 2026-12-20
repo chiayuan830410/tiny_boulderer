@@ -1,5 +1,5 @@
-import { autoPelvis, autoTarget } from "../core/body.js?v=f97cae0782";
-import { attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=f97cae0782";
+import { autoPelvis, autoTarget } from "../core/body.js?v=42da64d9be";
+import { HOLD_REACH, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=42da64d9be";
 const L = ["lh", "rh", "lf", "rf"];
 function poseEval(s, ids) {
   L.forEach((l, i) => {
@@ -18,7 +18,7 @@ function findPath(w, limit = 500) {
   if (sh.length < 2 || sf.length < 2 || !top) return null;
   const handHolds = w.holds.filter((h) => h.type !== "foot").map((h) => h.id), all = w.holds.map((h) => h.id);
   const pos = (l, id) => contactPos(s, l, { kind: "hold", id });
-  const reach = (st) => autoPelvis({ lh: pos("lh", st[0]), rh: pos("rh", st[1]), lf: pos("lf", st[2]), rf: pos("rf", st[3]) }).err < 0.015;
+  const reach = (st) => autoPelvis({ lh: pos("lh", st[0]), rh: pos("rh", st[1]), lf: pos("lf", st[2]), rf: pos("rf", st[3]) }, HOLD_REACH).err < 0.015;
   const key = (st) => st.join(","), H = (id) => w.holds[id];
   const remain = (st) => 2 * top.y - H(st[0]).y - H(st[1]).y + 0.25 * (2 * top.y - H(st[2]).y - H(st[3]).y);
   const first = [sh[0], sh[1], sf[0], sf[1]];
@@ -52,10 +52,13 @@ function findPath(w, limit = 500) {
   }
   return null;
 }
-function simulate(w, path, pause = 2) {
+function simulate(w, path, pause = 2, watch) {
   const s = newState(w), dt = 1 / 30;
   const run = (sec) => {
-    for (let i = 0; i < sec / dt && s.phase === "climb"; i++) step(s, dt);
+    for (let i = 0; i < sec / dt && s.phase === "climb"; i++) {
+      step(s, dt);
+      if (watch) watch(s);
+    }
   };
   const mv = ([l, id]) => {
     const h = w.holds[id];

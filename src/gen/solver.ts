@@ -1,7 +1,7 @@
 // 求解器（SPEC 15.2、15.3）：找出爬得完的走法，模擬爬一遍，估難度
 import { Limb, Wall } from '../core/types.js';
 import { autoPelvis, autoTarget } from '../core/body.js';
-import { State, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from '../core/sim.js';
+import { HOLD_REACH, State, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from '../core/sim.js';
 
 const L: Limb[] = ['lh', 'rh', 'lf', 'rf'];
 export type Move = [Limb, number]; // [肢體, 岩點 id]
@@ -27,7 +27,7 @@ export function findPath(w: Wall, limit = 500): Path | null {
   if (sh.length < 2 || sf.length < 2 || !top) return null;
   const handHolds = w.holds.filter(h => h.type !== 'foot').map(h => h.id), all = w.holds.map(h => h.id);
   const pos = (l: Limb, id: number) => contactPos(s, l, { kind: 'hold', id })!;
-  const reach = (st: number[]): boolean => autoPelvis({ lh: pos('lh', st[0]), rh: pos('rh', st[1]), lf: pos('lf', st[2]), rf: pos('rf', st[3]) }).err < 0.015;
+  const reach = (st: number[]): boolean => autoPelvis({ lh: pos('lh', st[0]), rh: pos('rh', st[1]), lf: pos('lf', st[2]), rf: pos('rf', st[3]) }, HOLD_REACH).err < 0.015;
   const key = (st: number[]): string => st.join(','), H = (id: number) => w.holds[id];
   const remain = (st: number[]): number => 2 * top.y - H(st[0]).y - H(st[1]).y + 0.25 * (2 * top.y - H(st[2]).y - H(st[3]).y);
   const first = [sh[0], sh[1], sf[0], sf[1]];
@@ -66,9 +66,9 @@ export function findPath(w: Wall, limit = 500): Path | null {
 export interface Trial { topped: boolean; peak: number; time: number; stamina: number; reason: string }
 
 /** 照走法用固定步調實際爬一遍：每步停 pause 秒、出手花 0.3 秒 */
-export function simulate(w: Wall, path: Path, pause = 2): Trial {
+export function simulate(w: Wall, path: Path, pause = 2, watch?: (s: State) => void): Trial {
   const s = newState(w), dt = 1 / 30;
-  const run = (sec: number): void => { for (let i = 0; i < sec / dt && s.phase === 'climb'; i++) step(s, dt); };
+  const run = (sec: number): void => { for (let i = 0; i < sec / dt && s.phase === 'climb'; i++) { step(s, dt); if (watch) watch(s); } };
   const mv = ([l, id]: Move): boolean => {
     const h = w.holds[id];
     if (!beginDrag(s, l, h)) return false;

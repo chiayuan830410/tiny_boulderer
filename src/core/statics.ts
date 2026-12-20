@@ -15,7 +15,7 @@ export interface Statics {
   ok: boolean;
   residual: number;                      // 力和力矩還差多少（體重倍數）；撐得住時接近 0
   overload: number;                      // 最吃力的支點超出上限多少（0 = 沒超過）
-  zc: number;                            // 重心離牆面多遠
+  zc: number;                            // 重心離牆面多遠（由骨架算出來，傳進來的）
   force: Partial<Record<Limb, Vec3>>;    // 每個支點對身體的力（x 右、y 沿牆面上、z 離開牆面）
   effort: Partial<Record<Limb, number>>; // 出力比例 = 力 ÷ 力量上限
 }
@@ -32,8 +32,6 @@ export const HAND: Record<Exclude<HoldType, 'foot'>, { mu: number; pullIn: numbe
 const FOOT_MU = 0.8, FOOT_HOOK = 0.3, FOOT_MAX = 2.0;
 const WALL_FOOT_MU = 0.7, WALL_HAND_MU = 0.5, WALL_HAND_MAX = 0.6;
 export const HOLD_Z = 0.05;            // 岩點受力位置離牆面多遠
-export const ZC_MIN = 0.15, ZC_MAX = 0.65; // 上限要夠大，外傾牆上單手懸掛時重心才盪得到岩點正下方
-export const COM_UP = 0.15;            // 重心在骨盆上方多少
 const TOL = 0.03;
 
 export function maxForce(s: Support): number {
@@ -57,11 +55,12 @@ function rays(s: Support): Vec3[] {
 }
 
 /**
- * 解平衡。cx, cy 是重心在牆面上的位置；angle 是牆面角度（度，外傾為正）。
- * 未知數：每個基本方向用多少（≥0），加上重心離牆的距離。條件：合力 = 0、合力矩 = 0。
+ * 解平衡。cx, cy, zc 是重心的立體位置（牆面上的左右、沿牆面的高度、離牆面多遠），由骨架算出來；angle 是牆面角度（度，外傾為正）。
+ * hip：臀部能不能貼著牆面頂住（身體離牆很近時才行）。
+ * 未知數：每個基本方向用多少（≥0）。條件：合力 = 0、合力矩 = 0。
  * 在可行解裡挑「各支點出力比例平方和」最小的；用座標下降法解，結果固定可重現。
  */
-export function solveStatics(sup: Support[], cx: number, cy: number, angle: number): Statics {
+export function solveStatics(sup: Support[], cx: number, cy: number, angle: number, zc: number, hip = true): Statics {
   const th = (angle * Math.PI) / 180, cg = Math.cos(th), sg = Math.sin(th);
   const cols: number[][] = [], owner: number[] = [], dirs: Vec3[] = [];
   sup.forEach((s, i) => {
@@ -72,11 +71,10 @@ export function solveStatics(sup: Support[], cx: number, cy: number, angle: numb
     }
   });
   // 臀部／大腿可以貼著牆面頂住（只有垂直牆面的推力、沒有摩擦），作用在重心的位置，所以不產生力矩
-  const nR = cols.length, iHip = nR, iZ = nR + 1, n = nR + 2;
-  cols.push([0, 0, 1, 0, 0, 0]);
-  cols.push([0, 0, 0, cg, 0, 0]); // 重心離牆的距離（超過 ZC_MIN 的部分）
-  const b = [0, cg, -sg, -ZC_MIN * cg, 0, 0];
-  const hi = new Float64Array(n).fill(10); hi[iZ] = ZC_MAX - ZC_MIN;
+  const nR = cols.length, iHip = nR, n = nR + (hip ? 1 : 0);
+  if (hip) cols.push([0, 0, 1, 0, 0, 0]);
+  const b = [0, cg, -sg, -zc * cg, 0, 0]; // 力矩是對「重心在牆面上的投影點」算的，重心離牆的距離讓重力多出一個力矩
+  const hi = new Float64Array(n).fill(10);
   const fmax = sup.map(maxForce), w = fmax.map(f => 1 / (f * f));
   const RHO = 30, A = new Float64Array(n * 6);
   for (let j = 0; j < n; j++) for (let k = 0; k < 6; k++) A[j * 6 + k] = cols[j][k];
@@ -88,7 +86,7 @@ export function solveStatics(sup: Support[], cx: number, cy: number, angle: numb
   for (let round = 0; round < 4; round++) {
     Q.set(AtA);
     for (let i = 0; i < nR; i++) for (let j = 0; j < nR; j++) if (owner[i] === owner[j]) Q[i * n + j] += w[owner[i]] * (dirs[i][0] * dirs[j][0] + dirs[i][1] * dirs[j][1] + dirs[i][2] * dirs[j][2]);
-    Q[iHip * n + iHip] += 0.05; // 臀部頂牆幾乎不費力
+    if (hip) Q[iHip * n + iHip] += 0.05; // 臀部頂牆幾乎不費力
     for (let i = 0; i < n; i++) Q[i * n + i] += 1e-6;
     x.fill(0); u.fill(0);
     for (let outer = 0; outer < 40; outer++) {
@@ -119,7 +117,7 @@ export function solveStatics(sup: Support[], cx: number, cy: number, angle: numb
     if (!over || res > TOL) break;
   }
   const overload = Math.max(0, ...effort.map(e => e - 1));
-  const out: Statics = { ok: res <= TOL && overload <= 0.02, residual: res, overload, zc: ZC_MIN + x[iZ], force: {}, effort: {} };
+  const out: Statics = { ok: res <= TOL && overload <= 0.02, residual: res, overload, zc, force: {}, effort: {} };
   sup.forEach((s, i) => { out.force[s.limb] = force[i]; out.effort[s.limb] = effort[i]; });
   return out;
 }

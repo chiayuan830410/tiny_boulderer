@@ -1,14 +1,15 @@
-import { LIMBS } from "./core/types.js?v=f97cae0782";
-import { dist } from "./core/body.js?v=f97cae0782";
-import { ANGLES } from "./core/wall.js?v=f97cae0782";
-import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step } from "./core/sim.js?v=f97cae0782";
-import { LEVELS } from "./gen/levels.js?v=f97cae0782";
-import { searchRoute } from "./gen/grade.js?v=f97cae0782";
-import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=f97cae0782";
-import { MAX_YAW, flatBounds, project, unproject } from "./render/persp.js?v=f97cae0782";
-import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=f97cae0782";
-import { better, load, store } from "./ui/storage.js?v=f97cae0782";
-import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=f97cae0782";
+import { LIMBS } from "./core/types.js?v=42da64d9be";
+import { dist } from "./core/body.js?v=42da64d9be";
+import { ANGLES } from "./core/wall.js?v=42da64d9be";
+import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step } from "./core/sim.js?v=42da64d9be";
+import { LEVELS } from "./gen/levels.js?v=42da64d9be";
+import { searchRoute } from "./gen/grade.js?v=42da64d9be";
+import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=42da64d9be";
+import { MAX_YAW, flatBounds, project, unproject } from "./render/persp.js?v=42da64d9be";
+import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=42da64d9be";
+import { FREE_LEVELS, better, load, store } from "./ui/storage.js?v=42da64d9be";
+import { GEN_VERSION } from "./gen/generator.js?v=42da64d9be";
+import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=42da64d9be";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage"), loupe = $("loupe");
 const ctx = cv.getContext("2d"), lctx = loupe.getContext("2d");
@@ -16,8 +17,10 @@ const renderer = new Renderer(ctx);
 const cv2 = $("cv2"), ctx2 = cv2.getContext("2d"), renderer2 = new Renderer(ctx2);
 const SIDE_YAW = -Math.PI / 2;
 let view2 = { x0: 0, y0: 0, w: 3, h: 4.75 }, sideOn = false;
+const GYRO_GAIN = 2.5, GYRO_WINDOW = 8;
+const gyroBuf = [];
 let yaw = 0, yawTarget = 0, gyroOn = false, gyroBase = null, gyroSeen = false;
-const save = load();
+const save = load(GEN_VERSION);
 setSound(save.sound);
 let route = { kind: "practice", angle: 0 };
 let s = newState(wallOf(route));
@@ -197,8 +200,11 @@ on("btnSound", () => {
 function onTilt(e) {
   if (!gyroOn || e.gamma === null) return;
   gyroSeen = true;
-  if (gyroBase === null) gyroBase = e.gamma;
-  yawTarget = clamp((e.gamma - gyroBase) * 1.5 * Math.PI / 180, -MAX_YAW, MAX_YAW);
+  gyroBuf.push(e.gamma);
+  if (gyroBuf.length > GYRO_WINDOW) gyroBuf.shift();
+  const avg = gyroBuf.reduce((a, b) => a + b, 0) / gyroBuf.length;
+  if (gyroBase === null) gyroBase = avg;
+  yawTarget = clamp((avg - gyroBase) * GYRO_GAIN * Math.PI / 180, -MAX_YAW, MAX_YAW);
 }
 on("btnView", () => {
   if (gyroOn) {
@@ -213,6 +219,7 @@ on("btnView", () => {
     gyroOn = true;
     gyroBase = null;
     gyroSeen = false;
+    gyroBuf.length = 0;
     window.addEventListener("deviceorientation", onTilt);
     $("btnView").classList.add("on");
     say("\u5DE6\u53F3\u50BE\u659C\u624B\u6A5F\u53EF\u4EE5\u8F49\u8996\u89D2\uFF1B\u518D\u6309\u4E00\u6B21\u56DE\u6B63\u9762", 3);
@@ -254,7 +261,7 @@ function openMenu() {
   for (let g = 0; g < 7; g++) {
     html += `<div class="lvrow"><span class="g">V${g}</span>`;
     for (let c = 0; c < 3; c++) {
-      const i = g * 3 + c, b = save.best["L" + i], locked = i > save.unlocked;
+      const i = g * 3 + c, b = save.best["L" + i], locked = i > Math.max(save.unlocked, FREE_LEVELS - 1);
       html += `<button class="lv ${b ? "done" : ""}" data-lv="${i}" ${locked ? "disabled" : ""}>${locked ? "\u9396" : b ? `\u2713 ${b.a} \u6B21<br>${fmt(b.t)}` : `${i + 1}`}</button>`;
     }
     html += "</div>";
@@ -404,9 +411,6 @@ function drawLoupe() {
     lctx.fillRect(c, c - d, 1, 1);
     lctx.fillRect(c, c + d, 1, 1);
   }
-  const r = stage.getBoundingClientRect(), left = !(pointer.x - r.left < r.width * 0.5 && pointer.y - r.top < size + 60);
-  loupe.style.left = left ? "8px" : "auto";
-  loupe.style.right = left ? "auto" : "8px";
 }
 const STEP = 1 / 60;
 let last = performance.now(), acc = 0;
@@ -453,6 +457,8 @@ window.__tb = { get s() {
   return scale;
 }, get yaw() {
   return yaw;
+}, get yawTarget() {
+  return yawTarget;
 }, get sideOn() {
   return sideOn;
 }, save, startRoute, toScreen, limbScreen: (l) => flatToScreen(renderer.ends[l]) };

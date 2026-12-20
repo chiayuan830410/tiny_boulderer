@@ -1,6 +1,7 @@
-import { LIMBS, isHand } from "./types.js?v=f97cae0782";
-import { ARM, LEG, autoPelvis, autoTarget, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=f97cae0782";
-import { COM_UP, solveStatics } from "./statics.js?v=f97cae0782";
+import { LIMBS, isHand } from "./types.js?v=42da64d9be";
+import { ARM, BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=42da64d9be";
+import { HOLD_Z, solveStatics } from "./statics.js?v=42da64d9be";
+import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=42da64d9be";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;
@@ -23,6 +24,8 @@ function newState(wall, mode = "auto", attempts = 0) {
     mode,
     contacts: { lh: { kind: "free" }, rh: { kind: "free" }, lf: { kind: "ground", x: cx - 0.15 }, rf: { kind: "ground", x: cx + 0.15 } },
     pelvis: { x: cx, y: 0.82 },
+    bodyZ: 0.35,
+    goalZ: 0.35,
     drag: null,
     pump: { lh: 0, rh: 0 },
     stamina: 100,
@@ -32,13 +35,14 @@ function newState(wall, mode = "auto", attempts = 0) {
     moves: 0,
     fallReason: "",
     st: null,
+    sk: null,
     unstable: 0,
     goal: { x: cx, y: 0.82 },
     goalOk: true,
     goalKey: "",
     stKey: "",
     slipT: 9,
-    fallFromY: 0,
+    fallD: 0,
     fallT: 0,
     fallVy: 0,
     landT: -1,
@@ -74,11 +78,26 @@ function allowed(s, limb, h) {
   if (s.phase === "pre" && !isHand(limb) && !handOnHold(s)) return false;
   return true;
 }
+function endZ(s, limb) {
+  if (s.drag && s.drag.limb === limb) return HOLD_Z;
+  const k = s.contacts[limb].kind;
+  return k === "hold" ? HOLD_Z : k === "wall" ? 0 : null;
+}
+function reachAt(s, bodyZ, extra) {
+  const r = {};
+  for (const l of LIMBS) {
+    const ez = l === extra ? HOLD_Z : endZ(s, l);
+    if (ez !== null) r[l] = planarReach(l, isHand(l) ? shoulderZ(bodyZ) : bodyZ, ez);
+  }
+  return r;
+}
+const REACH_Z = BODY_Z_MIN + 0.03;
+const HOLD_REACH = Object.fromEntries(LIMBS.map((l) => [l, planarReach(l, isHand(l) ? shoulderZ(REACH_Z) : REACH_Z, HOLD_Z)]));
 function canReach(s, limb, target) {
-  const pts = attached(s);
+  const pts = attached(s), r = reachAt(s, REACH_Z, limb);
   delete pts[limb];
-  if (s.mode === "manual") return reachFrom(s.pelvis, pts, limb, target);
-  return autoPelvis({ ...pts, [limb]: target }).err < 0.015;
+  if (s.mode === "manual") return reachFrom(s.pelvis, pts, limb, target, r);
+  return autoPelvis({ ...pts, [limb]: target }, r).err < 0.015;
 }
 function reachableHolds(s, limb) {
   return s.wall.holds.filter((h) => allowed(s, limb, h) && canReach(s, limb, { x: h.x + limbSide(limb) * 0.03, y: h.y }));
@@ -156,17 +175,38 @@ function endDrag(s) {
 }
 function moveBody(s, p) {
   if (s.mode !== "manual" || s.phase !== "pre" && s.phase !== "climb") return;
-  s.pelvis = project(p, attached(s)).p;
+  s.pelvis = project(p, attached(s), reachAt(s, s.bodyZ)).p;
 }
 function setMode(s, m) {
   s.mode = m;
 }
-function supportsOf(s, pelvis, pts, kin = pts) {
-  const j = jointsOf(pelvis, kin), out = [];
+function endsOf(s, pelvis, bodyZ, lean, kin, t = 0) {
+  const out = {};
+  for (const l of LIMBS) {
+    const p = kin[l];
+    if (!p) {
+      out[l] = restEnd(l, pelvis, bodyZ, lean, s.phase === "climb" && isHand(l) ? Math.sin(t * 22) * 0.035 : 0);
+      continue;
+    }
+    const ez = endZ(s, l);
+    out[l] = ez === null ? groundEnd(s, p.x, bodyZ) : [p.x, p.y, ez];
+  }
+  return out;
+}
+function groundEnd(s, x, d) {
+  const a = s.wall.angle * Math.PI / 180;
+  return [x, d * Math.sin(a), d * Math.cos(a)];
+}
+function skeletonAt(s, pelvis, bodyZ, kin, t = 0) {
+  const lean = leanOf(pelvis, kin);
+  return buildSkeleton(pelvis, bodyZ, lean, endsOf(s, pelvis, bodyZ, lean, kin, t));
+}
+function supportsOf(s, sk, pts) {
+  const out = [];
   for (const l of LIMBS) {
     const p = pts[l], c = s.contacts[l];
     if (!p) continue;
-    const legExt = Math.min(1, dist(j[l], p) / LEG);
+    const legExt = l === "lf" ? dist3(sk.hip.l, sk.foot.l) / LEG : l === "rf" ? dist3(sk.hip.r, sk.foot.r) / LEG : 1;
     if (c.kind === "hold") {
       const h = holdOf(s, c.id);
       out.push(isHand(l) ? { limb: l, x: p.x, y: p.y, kind: "hand", type: h.type, dir: h.dir } : { limb: l, x: p.x, y: p.y, kind: "foot", legExt });
@@ -174,43 +214,47 @@ function supportsOf(s, pelvis, pts, kin = pts) {
   }
   return out;
 }
-function staticsAt(s, pelvis, pts, kin = pts) {
-  return solveStatics(supportsOf(s, pelvis, pts, kin), pelvis.x, pelvis.y + COM_UP, s.wall.angle);
+function staticsAt(s, pelvis, bodyZ, pts, kin = pts) {
+  const sk = skeletonAt(s, pelvis, bodyZ, kin);
+  return { st: solveStatics(supportsOf(s, sk, pts), sk.com[0], sk.com[1], s.wall.angle, sk.com[2], bodyZ <= 0.22), sk };
 }
-function bendOf(pelvis, kin, limb, p) {
-  const ext = Math.min(1, dist(jointsOf(pelvis, kin)[limb], p) / ARM);
+function bendOf(sk, limb) {
+  const ext = Math.min(1, (limb === "lh" ? dist3(sk.shoulder.l, sk.hand.l) : dist3(sk.shoulder.r, sk.hand.r)) / ARM);
   return 1 + 1.8 * Math.max(0, 0.92 - ext);
 }
-function costAt(s, pelvis, pts, kin, st) {
+function costAt(sk, st) {
   if (!st.ok) return 50 + st.residual * 100 + st.overload * 100;
   let c = 0;
   for (const l of LIMBS) {
     const e = st.effort[l];
     if (e === void 0) continue;
-    c += isHand(l) ? strainOf(e) * bendOf(pelvis, kin, l, pts[l]) + 0.05 * e : 0.3 * e * e;
+    c += isHand(l) ? strainOf(e) * bendOf(sk, l) + 0.05 * e : 0.3 * e * e;
   }
   return c;
 }
-function bestPelvis(s, pts, kin, prev, coarse = false) {
+const Z_FINE = [0.18, 0.32, 0.5], Z_COARSE = [0.2, 0.45];
+const XY_FINE = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [0.12, 0.12], [-0.12, 0.12], [0.12, -0.12], [-0.12, -0.12], [0.24, 0], [-0.24, 0], [0, 0.24], [0, -0.24]];
+const XY_COARSE = [[0, 0], [0.18, 0], [-0.18, 0], [0, 0.18], [0, -0.18]];
+function bestPelvis(s, pts, kin, prev, coarse = false, onlyAt = false) {
   const base = autoTarget(kin);
   let best = null, bestCost = Infinity;
-  const tryAt = (q) => {
-    const pr = project(q, kin);
+  const tryAt = (q, z2) => {
+    const pr = project(q, kin, reachAt(s, z2));
     if (pr.err > 0.015) return;
-    const st2 = staticsAt(s, pr.p, pts, kin);
-    const raw = costAt(s, pr.p, pts, kin, st2), c = raw + 0.15 * dist(pr.p, prev);
+    const { st: st2, sk: sk2 } = staticsAt(s, pr.p, z2, pts, kin);
+    const raw = costAt(sk2, st2), c = raw + 0.15 * dist(pr.p, prev) + 0.05 * Math.abs(z2 - s.bodyZ);
     if (c < bestCost) {
       bestCost = c;
-      best = { p: pr.p, st: st2, cost: raw };
+      best = { p: pr.p, z: z2, st: st2, cost: raw };
     }
   };
-  tryAt(prev);
-  if (coarse) {
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) tryAt({ x: base.x + dx * 0.2, y: base.y + dy * 0.2 });
-  } else for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) tryAt({ x: base.x + dx * 0.12, y: base.y + dy * 0.12 });
+  for (const z2 of coarse ? Z_COARSE : Z_FINE) {
+    tryAt(prev, z2);
+    if (!onlyAt) for (const [dx, dy] of coarse ? XY_COARSE : XY_FINE) tryAt({ x: base.x + dx, y: base.y + dy }, z2);
+  }
   if (best) return best;
-  const p = project(base, kin).p, st = staticsAt(s, p, pts, kin);
-  return { p, st, cost: costAt(s, p, pts, kin, st) };
+  const z = REACH_Z, p = project(onlyAt ? prev : base, kin, reachAt(s, z)).p, { st, sk } = staticsAt(s, p, z, pts, kin);
+  return { p, z, st, cost: costAt(sk, st) };
 }
 const GRAVITY = 9.8;
 const LAND_Y = 0.78;
@@ -227,7 +271,9 @@ function fall(s, reason) {
   s.fallT = 0;
   s.fallVy = 0;
   s.landT = -1;
-  s.fallFromY = s.pelvis.y;
+  const a = s.wall.angle * Math.PI / 180;
+  s.fallD = s.pelvis.y * Math.sin(a) + s.bodyZ * Math.cos(a);
+  s.pelvis = { x: s.pelvis.x, y: Math.max(LAND_Y, s.pelvis.y * Math.cos(a) - s.bodyZ * Math.sin(a)) };
   s.fallDir = s.pelvis.x < s.wall.width / 2 ? 1 : -1;
 }
 function bail(s) {
@@ -259,9 +305,39 @@ function tiltOf(s) {
   if (s.phase !== "falling" && s.phase !== "fall") return void 0;
   return s.landT < 0 ? Math.sin(s.fallT * 9) * 0.18 : s.fallDir * lieK(s) * (Math.PI / 2);
 }
-function bodyJoints(s) {
-  const tilt = tiltOf(s);
-  return jointsOf(s.pelvis, attached(s), tilt, tilt === void 0 ? 1 : Math.abs(Math.cos(tilt)));
+function worldToWall(angle, p) {
+  const a = angle * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
+  return [p[0], p[1] * c + p[2] * sn, p[2] * c - p[1] * sn];
+}
+function fallPose(s, t) {
+  const tilt = tiltOf(s) ?? 0, k = lieK(s), dir = s.fallDir, air = s.landT < 0;
+  const D = Math.max(s.fallD + 0.3, 0.6) + (s.fallD - Math.max(s.fallD + 0.3, 0.6)) * Math.max(0, 1 - s.fallT / 0.4);
+  const px = s.pelvis.x, py = s.pelvis.y, nx = px + Math.sin(tilt) * 0.5, ny = py + Math.cos(tilt) * 0.5;
+  const mix = (a, b) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+  const ends = {};
+  for (const l of LIMBS) {
+    const sd = limbSide(l);
+    if (!isHand(l)) {
+      const stand = air ? [px + sd * 0.2, Math.max(0, py - 0.74), D - 0.08] : [s.landX + sd * 0.24, 0, D - 0.05];
+      const bent = l === (dir > 0 ? "lf" : "rf");
+      ends[l] = mix(stand, [px - dir * (bent ? 0.5 : 0.84), 0.03, D + sd * dir * 0.12]);
+    } else {
+      const up = air ? 1 : Math.max(0, 1 - s.landT * 5), wob = air ? Math.sin(t * 26 + sd) * 0.06 : 0;
+      const stand = [nx + sd * (0.4 + 0.1 * up) + wob, ny + 0.45 * up - 0.5 * (1 - up), D - 0.12];
+      const over = l === (dir > 0 ? "rh" : "lh");
+      ends[l] = mix(stand, over ? [nx + dir * 0.55, 0.04, D - sd * dir * 0.25] : [nx - dir * 0.3, 0.2, D]);
+    }
+  }
+  const w = buildSkeleton({ x: px, y: py }, D, tilt, ends, { lie: k, dir });
+  const conv = (p) => worldToWall(s.wall.angle, [p[0], air ? p[1] : Math.max(0.02, p[1]), p[2]]);
+  const pair = (q) => ({ l: conv(q.l), r: conv(q.r) });
+  return { pelvis: conv(w.pelvis), neck: conv(w.neck), head: conv(w.head), shoulder: pair(w.shoulder), hip: pair(w.hip), elbow: pair(w.elbow), knee: pair(w.knee), hand: pair(w.hand), foot: pair(w.foot), com: conv(w.com) };
+}
+function poseOf(s, t = 0) {
+  if (s.phase === "falling" || s.phase === "fall") return fallPose(s, t);
+  const kin = attached(s);
+  if (s.drag) kin[s.drag.limb] = s.drag.target;
+  return skeletonAt(s, s.pelvis, s.bodyZ, kin, t);
 }
 function step(s, dt) {
   if (s.phase === "falling") return stepFall(s, dt);
@@ -271,9 +347,11 @@ function step(s, dt) {
     if (s.mode === "auto") {
       const withDrag = { ...pts };
       if (s.drag && canReach(s, s.drag.limb, s.drag.target)) withDrag[s.drag.limb] = s.drag.target;
-      const target = autoPelvis(withDrag).p, k = Math.min(1, dt * 10);
-      s.pelvis = project({ x: s.pelvis.x + (target.x - s.pelvis.x) * k, y: s.pelvis.y + (target.y - s.pelvis.y) * k }, pts).p;
-    } else s.pelvis = project(s.pelvis, pts).p;
+      const r = reachAt(s, s.bodyZ), target = autoPelvis(withDrag, r).p, k = Math.min(1, dt * 10);
+      s.pelvis = project({ x: s.pelvis.x + (target.x - s.pelvis.x) * k, y: s.pelvis.y + (target.y - s.pelvis.y) * k }, pts, r).p;
+    } else s.pelvis = project(s.pelvis, pts, reachAt(s, s.bodyZ)).p;
+    s.goalZ = 0.3;
+    s.bodyZ += (s.goalZ - s.bodyZ) * Math.min(1, dt * 8);
     s.st = null;
     s.unstable = 0;
     return;
@@ -293,24 +371,33 @@ function step(s, dt) {
     if (key !== s.goalKey) {
       const g = bestPelvis(s, pts, kin, s.pelvis);
       s.goal = g.p;
+      s.goalZ = g.z;
       s.goalOk = g.st.ok;
       s.goalKey = key;
     }
-    const k = Math.min(1, dt * 10), d0 = dist(s.pelvis, s.goal);
-    s.pelvis = project({ x: s.pelvis.x + (s.goal.x - s.pelvis.x) * k, y: s.pelvis.y + (s.goal.y - s.pelvis.y) * k }, pts).p;
-    const d1 = dist(s.pelvis, s.goal);
+    const k = Math.min(1, dt * 10), d0 = dist(s.pelvis, s.goal) + Math.abs(s.bodyZ - s.goalZ);
+    s.bodyZ += (s.goalZ - s.bodyZ) * k;
+    s.pelvis = project({ x: s.pelvis.x + (s.goal.x - s.pelvis.x) * k, y: s.pelvis.y + (s.goal.y - s.pelvis.y) * k }, pts, reachAt(s, s.bodyZ)).p;
+    const d1 = dist(s.pelvis, s.goal) + Math.abs(s.bodyZ - s.goalZ);
     approaching = s.goalOk && d1 > 0.03 && d1 < d0 - 1e-4;
   } else {
-    s.pelvis = project(s.pelvis, pts).p;
+    const key = sig + `|${Math.round(s.pelvis.x * 50)},${Math.round(s.pelvis.y * 50)}`;
+    if (key !== s.goalKey) {
+      s.goalZ = bestPelvis(s, pts, pts, s.pelvis, false, true).z;
+      s.goalKey = key;
+    }
+    s.bodyZ += (s.goalZ - s.bodyZ) * Math.min(1, dt * 10);
+    s.pelvis = project(s.pelvis, pts, reachAt(s, s.bodyZ)).p;
     s.goal = s.pelvis;
-    s.goalKey = "";
   }
-  const stKey = sig + `|${Math.round(s.pelvis.x * 200)},${Math.round(s.pelvis.y * 200)}`;
-  if (stKey !== s.stKey || !s.st) {
-    s.st = staticsAt(s, s.pelvis, pts);
+  const stKey = sig + `|${Math.round(s.pelvis.x * 200)},${Math.round(s.pelvis.y * 200)},${Math.round(s.bodyZ * 200)}`;
+  if (stKey !== s.stKey || !s.st || !s.sk) {
+    const r = staticsAt(s, s.pelvis, s.bodyZ, pts);
+    s.st = r.st;
+    s.sk = r.sk;
     s.stKey = stKey;
   }
-  const st = s.st;
+  const st = s.st, sk = s.sk;
   s.time += dt;
   s.slipT += dt;
   const rise = Math.max(0, s.pelvis.y - y0);
@@ -325,7 +412,7 @@ function step(s, dt) {
     else if (c.kind === "free") rate = -SHAKE_RECOVER;
     else {
       const e = Math.min(1.5, st.effort[l] ?? 0);
-      rate = PUMP_K * strainOf(e) * bendOf(s.pelvis, pts, l, pts[l]) * fatigue - recover;
+      rate = PUMP_K * strainOf(e) * bendOf(sk, l) * fatigue - recover;
       s.pump[l] += RISE_PUMP * rise * e;
     }
     s.pump[l] = Math.max(0, Math.min(100, s.pump[l] + rate * dt));
@@ -351,31 +438,10 @@ function step(s, dt) {
   s.topTimer = onTop ? s.topTimer + dt : 0;
   if (s.topTimer >= TOP_HOLD_SECONDS) s.phase = "top";
 }
-function limbEnd(s, limb, t = 0) {
-  if (s.drag && s.drag.limb === limb) return s.drag.target;
-  const p = contactPos(s, limb, s.contacts[limb]);
-  if (p) return p;
-  const J = bodyJoints(s), j = J[limb];
-  if (s.phase === "falling" || s.phase === "fall") {
-    const sd = limbSide(limb), k = lieK(s), dir = s.fallDir;
-    const mix = (a, b) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
-    if (!isHand(limb)) {
-      const stand2 = s.landT < 0 ? { x: j.x + sd * 0.12, y: Math.max(0, j.y - 0.74) } : { x: s.landX + sd * 0.24, y: 0 };
-      const bent = limb === (dir > 0 ? "lf" : "rf");
-      return mix(stand2, { x: s.pelvis.x - dir * (bent ? 0.5 : 0.84), y: 0.03 });
-    }
-    const up = s.landT < 0 ? 1 : Math.max(0, 1 - s.landT * 5);
-    const wob2 = s.landT < 0 ? Math.sin(t * 26 + sd) * 0.06 : 0;
-    const stand = { x: j.x + sd * (0.22 + 0.1 * up) + wob2, y: j.y + 0.45 * up - 0.5 * (1 - up) };
-    const over = limb === (dir > 0 ? "rh" : "lh");
-    return mix(stand, over ? { x: J.neck.x + dir * 0.55, y: 0.04 } : { x: J.neck.x - dir * 0.3, y: 0.2 });
-  }
-  const wob = s.phase === "climb" && isHand(limb) ? Math.sin(t * 22) * 0.035 : 0;
-  return { x: j.x + limbSide(limb) * 0.1 + wob, y: j.y - (isHand(limb) ? 0.6 : 0.8) };
-}
 export {
   CROUCH_T,
   GRACE,
+  HOLD_REACH,
   RESULT_DELAY,
   SHAKE_R,
   SNAP,
@@ -385,7 +451,6 @@ export {
   bail,
   beginDrag,
   bestPelvis,
-  bodyJoints,
   canPick,
   canPressWall,
   canReach,
@@ -394,17 +459,20 @@ export {
   endDrag,
   handOnHold,
   lieK,
-  limbEnd,
   moveBody,
   nearestHold,
   newState,
+  poseOf,
+  reachAt,
   reachableHolds,
   setMode,
   shakeZone,
+  skeletonAt,
   staticsAt,
   step,
   strainOf,
   supportsOf,
-  tiltOf
+  tiltOf,
+  worldToWall
 };
 //# sourceMappingURL=sim.js.map

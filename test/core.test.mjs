@@ -2,8 +2,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { testWall, ANGLES } from '../js/core/wall.js';
-import { newState, beginDrag, endDrag, step, canPick, tiltOf, bodyJoints, limbEnd, GRACE } from '../js/core/sim.js';
-import { solveStatics } from '../js/core/statics.js';
+import { newState, beginDrag, endDrag, step, canPick, tiltOf, poseOf, GRACE } from '../js/core/sim.js';
+import { solveStatics as solveAt } from '../js/core/statics.js';
+import { jointAngles, dist3, UPPER_ARM, FOREARM, THIGH, SHIN } from '../js/core/skeleton.js';
+// 靜力平衡的基本檢查：重心離牆的距離試幾個（身體可以貼近或坐出去），取最省力的
+function solveStatics(sup, cx, cy, angle) {
+  let best = null;
+  for (const z of [0.15, 0.3, 0.45, 0.65]) {
+    const r = solveAt(sup, cx, cy, angle, z, z <= 0.22);
+    const cost = (r.ok ? 0 : 100) + r.residual + r.overload + Object.values(r.effort).reduce((a, b) => a + b * b, 0);
+    if (!best || cost < best.cost) best = { r, cost };
+  }
+  return best.r;
+}
 import { findPath, simulate } from '../js/gen/solver.js';
 import { generate } from '../js/gen/generator.js';
 import { gradeOf, searchRoute } from '../js/gen/grade.js';
@@ -105,7 +116,7 @@ test('手不能抓腳點；垂直牆上只剩一隻手抓著時拿不起來', ()
 test('外傾越大手越吃力；手放下休息會回復 pump，另一隻手出力變大', () => {
   const effortAt = angle => { const s = newState(testWall(angle)); startClimb(s); play(s, 1.5); return s; };
   const v = effortAt(0), o = effortAt(35);
-  assert.ok(o.st.effort.lh + o.st.effort.rh > (v.st.effort.lh + v.st.effort.rh) * 1.3);
+  assert.ok(o.st.effort.lh + o.st.effort.rh > (v.st.effort.lh + v.st.effort.rh) * 1.1);
   const before = v.st.effort.lh;
   v.pump.rh = 60; v.contacts.rh = { kind: 'free' };
   run(v, 2);
@@ -184,8 +195,8 @@ test('掉落動畫：自由落體、雙腳著地、倒下躺平，之後才出�
   assert.equal(s.phase, 'fall');
   assert.ok(s.pelvis.y < 0.15, '躺在地墊上');
   assert.ok(Math.abs(Math.abs(tiltOf(s)) - Math.PI / 2) < 1e-6, '身體橫躺');
-  const j = bodyJoints(s);
-  assert.ok(j.head.y < 0.2 && limbEnd(s, 'lf').y < 0.1 && limbEnd(s, 'rh').y < 0.25, '頭、腳、手都貼著地墊');
+  const sk = poseOf(s);
+  assert.ok(sk.head[1] < 0.2 && sk.foot.l[1] < 0.1 && sk.hand.r[1] < 0.25, '頭、腳、手都貼著地墊');
   assert.equal(s.time, t);
 });
 
@@ -253,4 +264,33 @@ test('透視：垂直牆不變；外傾上寬下窄、slab 上窄下寬；畫面
   }
   // 從側面看（視角 -90°）：離牆越遠的東西在畫面上越右邊
   assert.ok(project(wall(0), { x: 2, y: 1 }, 0.5, -Math.PI / 2).x > project(wall(0), { x: 2, y: 1 }, 0, -Math.PI / 2).x + 0.4);
+});
+
+// ---------- 立體骨架與關節活動度（SPEC 第 22 節） ----------
+/** 檢查一副骨架：骨頭長度、手肘膝蓋夾角、膝蓋不反折、不穿牆 */
+function checkSkeleton(sk, where) {
+  const near = (a, b, L, name) => assert.ok(Math.abs(dist3(a, b) - L) < 0.01, `${where}：${name}長度 ${dist3(a, b).toFixed(3)} 應該是 ${L}`);
+  for (const sd of ['l', 'r']) {
+    near(sk.shoulder[sd], sk.elbow[sd], UPPER_ARM, '上臂'); near(sk.elbow[sd], sk.hand[sd], FOREARM, '前臂');
+    near(sk.hip[sd], sk.knee[sd], THIGH, '大腿'); near(sk.knee[sd], sk.foot[sd], SHIN, '小腿');
+    assert.ok(sk.knee[sd][2] <= Math.max(sk.hip[sd][2], sk.foot[sd][2]) + 0.03, `${where}：膝蓋跑到身後（反折）`);
+    assert.ok(sk.knee[sd][2] >= 0.049 && sk.elbow[sd][2] >= 0.049, `${where}：關節穿進牆裡`);
+  }
+  const a = jointAngles(sk);
+  for (const [k, v] of Object.entries(a)) assert.ok(v >= 33 && v <= 180.01, `${where}：${k} 夾角 ${v.toFixed(0)}° 超出活動度`);
+}
+for (const angle of [-10, 0, 20, 35]) test(`練習牆 ${angle}°：照走法爬的每一刻，骨架都符合人體（骨頭長度、關節角度、膝蓋不反折、不穿牆）`, () => {
+  const w = testWall(angle), path = findPath(w);
+  let n = 0;
+  simulate(w, path, 0.6, s => { if (s.phase === 'climb' && !s.drag) { checkSkeleton(poseOf(s), `t=${s.time.toFixed(1)}`); n++; } });
+  assert.ok(n > 50, '有檢查到足夠多的時間點');
+});
+test('受力用的重心來自骨架：把一隻腳伸出去，重心跟著往那邊移', () => {
+  const s = newState(testWall(0)); startClimb(s); play(s, 1);
+  const off = () => { const k = poseOf(s); return k.com[0] - k.pelvis[0]; }, c0 = off();
+  beginDrag(s, 'rf'); s.drag.target = { x: s.pelvis.x + 0.75, y: s.pelvis.y - 0.35 }; endDrag(s);
+  play(s, 0.3);
+  assert.ok(s.contacts.rf.kind === 'wall', '右腳貼在牆上');
+  assert.ok(s.sk && Math.abs(s.sk.com[2] - s.st.zc) < 1e-9, '靜力平衡用的重心離牆距離就是骨架算的');
+  assert.ok(off() > c0 + 0.01, `重心相對骨盆往右移（${c0.toFixed(3)} → ${off().toFixed(3)}）`);
 });

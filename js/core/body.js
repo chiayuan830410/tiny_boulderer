@@ -1,11 +1,19 @@
-import { isHand } from "./types.js?v=f97cae0782";
+import { isHand } from "./types.js?v=42da64d9be";
 const TORSO = 0.5;
 const SHOULDER_HALF = 0.18;
 const HIP_HALF = 0.1;
 const ARM = 0.67;
 const LEG = 0.85;
-const LEG_MIN = 0.2;
+const LEG_MIN = 0.26;
 const HEAD_R = 0.1;
+const ARM_MIN = 0.2;
+const FOOT_HIGH = 0.3;
+const BODY_Z_MIN = 0.15, BODY_Z_MAX = 0.65;
+const shoulderZ = (bodyZ) => 0.14 + 0.75 * (bodyZ - 0.14);
+function planarReach(limb, jz, ez) {
+  const dz2 = (jz - ez) ** 2, near = isHand(limb) ? ARM_MIN : LEG_MIN;
+  return { max: Math.sqrt(Math.max(25e-4, limbLen(limb) ** 2 - dz2)), min: Math.sqrt(Math.max(0, near * near - dz2)) };
+}
 const limbLen = (l) => isHand(l) ? ARM : LEG;
 const side = (l) => l === "lh" || l === "lf" ? -1 : 1;
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -42,7 +50,7 @@ function jointsOf(pelvis, pts, tilt, width = 1) {
     lean
   };
 }
-function project(pelvis, pts) {
+function project(pelvis, pts, reach = {}) {
   const p = { x: pelvis.x, y: pelvis.y };
   const limbs = Object.keys(pts);
   const pass = (apply) => {
@@ -51,15 +59,22 @@ function project(pelvis, pts) {
       const t = pts[l];
       const j = jointsOf(p, pts)[l];
       const d = dist(j, t) || 1e-6;
-      const L = limbLen(l);
+      const L = reach[l]?.max ?? limbLen(l), near = reach[l]?.min ?? (isHand(l) ? ARM_MIN : LEG_MIN);
       let e = 0;
       if (d > L) e = d - L;
-      else if (!isHand(l) && d < LEG_MIN) e = d - LEG_MIN;
+      else if (d < near) e = d - near;
       if (e !== 0) {
         worst = Math.max(worst, Math.abs(e));
         if (apply) {
           p.x += (t.x - j.x) / d * e * 0.6;
           p.y += (t.y - j.y) / d * e * 0.6;
+        }
+      }
+      if (!isHand(l) && t.y > 0.05) {
+        const hi = t.y - j.y - FOOT_HIGH;
+        if (hi > 0) {
+          worst = Math.max(worst, hi);
+          if (apply) p.y += hi * 0.6;
         }
       }
     }
@@ -75,13 +90,14 @@ function autoTarget(pts) {
   if (h) return { x: h.x, y: h.y - 1.1 };
   return { x: 0, y: LEG };
 }
-function autoPelvis(pts) {
-  return project(autoTarget(pts), pts);
+function autoPelvis(pts, reach = {}) {
+  return project(autoTarget(pts), pts, reach);
 }
-function reachFrom(pelvis, pts, limb, target) {
+function reachFrom(pelvis, pts, limb, target, reach = {}) {
   const j = jointsOf(pelvis, { ...pts, [limb]: target })[limb];
   const d = dist(j, target);
-  return d <= limbLen(limb) + 0.01 && (isHand(limb) || d >= LEG_MIN - 0.01);
+  if (!isHand(limb) && target.y - j.y > FOOT_HIGH + 0.01) return false;
+  return d <= (reach[limb]?.max ?? limbLen(limb)) + 0.01 && d >= (reach[limb]?.min ?? (isHand(limb) ? ARM_MIN : LEG_MIN)) - 0.01;
 }
 function twoBone(joint, end, a, b, bend) {
   let dx = end.x - joint.x, dy = end.y - joint.y;
@@ -100,6 +116,10 @@ function twoBone(joint, end, a, b, bend) {
 }
 export {
   ARM,
+  ARM_MIN,
+  BODY_Z_MAX,
+  BODY_Z_MIN,
+  FOOT_HIGH,
   HEAD_R,
   HIP_HALF,
   LEG,
@@ -113,8 +133,10 @@ export {
   leanOf,
   limbLen,
   side as limbSide,
+  planarReach,
   project,
   reachFrom,
+  shoulderZ,
   twoBone
 };
 //# sourceMappingURL=body.js.map

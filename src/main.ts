@@ -8,7 +8,8 @@ import { searchRoute } from './gen/grade.js';
 import { GROUND_M, PPM, Renderer, View } from './render/draw.js';
 import { MAX_YAW, flatBounds, project, unproject } from './render/persp.js';
 import { setSound, sfx, unlockAudio } from './ui/audio.js';
-import { Best, better, load, store } from './ui/storage.js';
+import { Best, FREE_LEVELS, better, load, store } from './ui/storage.js';
+import { GEN_VERSION } from './gen/generator.js';
 import { Route, angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from './ui/route.js';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -19,8 +20,10 @@ const renderer = new Renderer(ctx);
 const cv2 = $<HTMLCanvasElement>('cv2'), ctx2 = cv2.getContext('2d')!, renderer2 = new Renderer(ctx2);
 const SIDE_YAW = -Math.PI / 2; // 側面圖：從左側看，人在牆的右邊
 let view2: View = { x0: 0, y0: 0, w: 3, h: 4.75 }, sideOn = false;
+const GYRO_GAIN = 2.5, GYRO_WINDOW = 8; // 手機傾斜 1° 視角轉幾度；取最近幾筆感應資料平均
+const gyroBuf: number[] = [];
 let yaw = 0, yawTarget = 0, gyroOn = false, gyroBase: number | null = null, gyroSeen = false;
-const save = load();
+const save = load(GEN_VERSION);
 setSound(save.sound);
 
 let route: Route = { kind: 'practice', angle: 0 };
@@ -154,13 +157,16 @@ on('btnSound', () => { save.sound = !save.sound; setSound(save.sound); store(sav
 function onTilt(e: DeviceOrientationEvent): void {
   if (!gyroOn || e.gamma === null) return;
   gyroSeen = true;
-  if (gyroBase === null) gyroBase = e.gamma;
-  yawTarget = clamp(((e.gamma - gyroBase) * 1.5 * Math.PI) / 180, -MAX_YAW, MAX_YAW);
+  // 移動視窗平均：取最近 GYRO_WINDOW 筆的平均，感應器的抖動才不會直接變成畫面在抖（SPEC 21.3）
+  gyroBuf.push(e.gamma); if (gyroBuf.length > GYRO_WINDOW) gyroBuf.shift();
+  const avg = gyroBuf.reduce((a, b) => a + b, 0) / gyroBuf.length;
+  if (gyroBase === null) gyroBase = avg;
+  yawTarget = clamp(((avg - gyroBase) * GYRO_GAIN * Math.PI) / 180, -MAX_YAW, MAX_YAW);
 }
 on('btnView', () => {
   if (gyroOn) { gyroOn = false; yawTarget = 0; window.removeEventListener('deviceorientation', onTilt); $('btnView').classList.remove('on'); say('視角回到正面'); return; }
   const start = (): void => {
-    gyroOn = true; gyroBase = null; gyroSeen = false;
+    gyroOn = true; gyroBase = null; gyroSeen = false; gyroBuf.length = 0;
     window.addEventListener('deviceorientation', onTilt);
     $('btnView').classList.add('on'); say('左右傾斜手機可以轉視角；再按一次回正面', 3);
     setTimeout(() => { if (gyroOn && !gyroSeen) say('這台裝置沒有提供傾斜感應的資料', 3); }, 1500);
@@ -189,7 +195,7 @@ function openMenu(): void {
   for (let g = 0; g < 7; g++) {
     html += `<div class="lvrow"><span class="g">V${g}</span>`;
     for (let c = 0; c < 3; c++) {
-      const i = g * 3 + c, b = save.best['L' + i], locked = i > save.unlocked;
+      const i = g * 3 + c, b = save.best['L' + i], locked = i > Math.max(save.unlocked, FREE_LEVELS - 1);
       html += `<button class="lv ${b ? 'done' : ''}" data-lv="${i}" ${locked ? 'disabled' : ''}>${locked ? '鎖' : b ? `✓ ${b.a} 次<br>${fmt(b.t)}` : `${i + 1}`}</button>`;
     }
     html += '</div>';
@@ -320,9 +326,6 @@ function drawLoupe(): void {
   const c = R >> 1;
   lctx.fillStyle = '#ffffff';
   for (const d of [3, 4]) { lctx.fillRect(c - d, c, 1, 1); lctx.fillRect(c + d, c, 1, 1); lctx.fillRect(c, c - d, 1, 1); lctx.fillRect(c, c + d, 1, 1); }
-  // 手指在左上角時，放大鏡移到右邊，不要被手擋住
-  const r = stage.getBoundingClientRect(), left = !(pointer.x - r.left < r.width * 0.5 && pointer.y - r.top < size + 60);
-  loupe.style.left = left ? '8px' : 'auto'; loupe.style.right = left ? 'auto' : '8px';
 }
 
 // ---------- 迴圈：規則用固定的 1/60 秒一步，畫面跟著螢幕更新 ----------
@@ -353,4 +356,4 @@ if (linked) { challenge = linked.challenge; startRoute(linked.route, true); } el
 requestAnimationFrame(frame);
 
 // 給測試用
-(window as unknown as { __tb: unknown }).__tb = { get s() { return s; }, get view() { return view; }, get route() { return route; }, get scale() { return scale; }, get yaw() { return yaw; }, get sideOn() { return sideOn; }, save, startRoute, toScreen, limbScreen: (l: Limb) => flatToScreen(renderer.ends[l]) };
+(window as unknown as { __tb: unknown }).__tb = { get s() { return s; }, get view() { return view; }, get route() { return route; }, get scale() { return scale; }, get yaw() { return yaw; }, get yawTarget() { return yawTarget; }, get sideOn() { return sideOn; }, save, startRoute, toScreen, limbScreen: (l: Limb) => flatToScreen(renderer.ends[l]) };

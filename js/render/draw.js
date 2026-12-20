@@ -1,7 +1,7 @@
-import { isHand } from "../core/types.js?v=f97cae0782";
-import { limbSide } from "../core/body.js?v=f97cae0782";
-import { WALL_THICK, flatBounds, project, projectWorld } from "./persp.js?v=f97cae0782";
-import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, bodyJoints, canReach, lieK, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=f97cae0782";
+import { isHand } from "../core/types.js?v=42da64d9be";
+import { limbSide } from "../core/body.js?v=42da64d9be";
+import { WALL_THICK, flatBounds, project, projectWorld } from "./persp.js?v=42da64d9be";
+import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, canReach, nearestHold, poseOf, reachableHolds, shakeZone } from "../core/sim.js?v=42da64d9be";
 const PPM = 48;
 const GROUND_M = 0.25;
 const HOLD_Z = 0.05;
@@ -11,10 +11,16 @@ const C = {
   seam: "#a8916a",
   nut: "#b39c74",
   wallSide: "#6f5d42",
-  mat: "#2f4a6b",
-  matTop: "#3d5f88",
-  gym: "#232836",
-  gymLine: "#2b3142",
+  mat: "#4a4d55",
+  matLite: "#5a5d66",
+  matSeam: "#3a3c43",
+  gym: "#1d1b1f",
+  back: "#3b3a40",
+  backBand: "#b5563a",
+  backTop: "#2c2b30",
+  lamp: "#ffe9b0",
+  side: "#8f7c5c",
+  sideSeam: "#75654a",
   shirt: "#d9483b",
   shorts: "#2c3a55",
   skin: "#efc19a",
@@ -45,28 +51,12 @@ const FONT = {
   O: ["###", "#.#", "#.#", "#.#", "###"],
   P: ["###", "#.#", "###", "#..", "#.."]
 };
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const len = (a) => Math.hypot(a[0], a[1], a[2]);
-function ik3(J, E, a, b, bend) {
-  const v = sub(E, J), d = len(v) || 1e-6, u = [v[0] / d, v[1] / d, v[2] / d];
-  if (d >= a + b - 1e-4) {
-    const k = a / (a + b) * d;
-    return [J[0] + u[0] * k, J[1] + u[1] * k, J[2] + u[2] * k];
-  }
-  const along = (a * a - b * b + d * d) / (2 * d), h = Math.sqrt(Math.max(0, a * a - along * along));
-  const dot = bend[0] * u[0] + bend[1] * u[1] + bend[2] * u[2];
-  let n = [bend[0] - dot * u[0], bend[1] - dot * u[1], bend[2] - dot * u[2]];
-  const nl = len(n);
-  n = nl < 1e-6 ? [0, 0, 1] : [n[0] / nl, n[1] / nl, n[2] / nl];
-  return [J[0] + u[0] * along + n[0] * h, J[1] + u[1] * along + n[1] * h, J[2] + u[2] * along + n[2] * h];
-}
 class Renderer {
   constructor(ctx) {
     this.ctx = ctx;
     this.bg = null;
     this.bgWall = null;
     this.bgYaw = 0;
-    this.zBody = 0.35;
     /** 最近一次畫的手腳末端和軀幹中間在畫面上的位置（公尺，畫面座標）——點選手腳時用 */
     this.ends = { lh: { x: 0, y: 0 }, rh: { x: 0, y: 0 }, lf: { x: 0, y: 0 }, rf: { x: 0, y: 0 } };
     this.torso = { x: 0, y: 0 };
@@ -109,8 +99,8 @@ class Renderer {
       y0 = Math.min(y0, p[1]);
       y1 = Math.max(y1, p[1]);
     }
-    y0 = Math.max(-2e3, Math.floor(y0));
-    y1 = Math.min(4e3, Math.ceil(y1));
+    y0 = Math.max(0, Math.floor(y0));
+    y1 = Math.min(g.canvas.height, Math.ceil(y1));
     for (let y = y0; y <= y1; y++) {
       let xl = Infinity, xr = -Infinity;
       for (let i = 0; i < pts.length; i++) {
@@ -246,12 +236,40 @@ class Renderer {
     };
     const P = (p, z = 0) => P3([p.x, p.y, z]);
     this.rect(g, 0, 0, bw, bh, C.gym);
-    for (let x = (-Math.round(v.x0 * PPM) % 24 + 24) % 24; x < bw; x += 24) this.rect(g, x, 0, 1, bh, C.gymLine);
-    const floor = [-9, 9].flatMap((X) => [-3, 9].map((D) => {
-      const f = projectWorld(wall, X, 0, D, yaw);
+    const Wd = (X, H, D) => {
+      const f = projectWorld(wall, X, H, D, yaw);
       return [px(f.x), py(f.y)];
-    }));
-    this.poly(g, [floor[0], floor[1], floor[3], floor[2]], C.mat);
+    };
+    const quad = (a, b, c, d, col) => this.poly(g, [a, b, c, d], col);
+    const seg = (a, b, col) => {
+      if (Math.abs(a[0]) < 3e3 && Math.abs(b[0]) < 3e3 && Math.abs(a[1]) < 3e3 && Math.abs(b[1]) < 3e3) this.line(g, a[0], a[1], b[0], b[1], 1, col);
+    };
+    const BX = 7, BD = -2.5, FD = 6, half = wall.width / 2;
+    quad(Wd(-BX, 0, BD), Wd(BX, 0, BD), Wd(BX, 7, BD), Wd(-BX, 7, BD), C.back);
+    quad(Wd(-BX, 4.6, BD), Wd(BX, 4.6, BD), Wd(BX, 7, BD), Wd(-BX, 7, BD), C.backTop);
+    quad(Wd(-BX, 4.3, BD), Wd(BX, 4.3, BD), Wd(BX, 4.6, BD), Wd(-BX, 4.6, BD), C.backBand);
+    for (let X = -6; X <= 6; X += 3) {
+      const [lx, ly] = Wd(X, 6, BD + 1);
+      this.rect(g, lx - 3, ly, 7, 2, C.lamp);
+      this.rect(g, lx, ly - 6, 1, 6, C.backTop);
+    }
+    quad(Wd(-BX, 0, BD), Wd(BX, 0, BD), Wd(BX, 0, FD), Wd(-BX, 0, FD), C.mat);
+    quad(Wd(-BX, 0, 0), Wd(BX, 0, 0), Wd(BX, 0, 2), Wd(-BX, 0, 2), C.matLite);
+    for (let X = -BX; X <= BX; X += 2) seg(Wd(X, 0, BD), Wd(X, 0, FD), C.matSeam);
+    for (let D = -2; D <= FD; D += 2) seg(Wd(-BX, 0, D), Wd(BX, 0, D), C.matSeam);
+    if (Math.abs(yaw) < 1.2) for (const sd of [-1, 1]) {
+      const xa = sd * (half + 0.35), xb = sd * BX, top = 4.3;
+      quad(Wd(xa, 0, 0), Wd(xb, 0, 0), Wd(xb, top, 0), Wd(xa, top, 0), C.side);
+      for (let X = half + 0.35; X <= BX; X += 1.25) seg(Wd(sd * X, 0, 0), Wd(sd * X, top, 0), C.sideSeam);
+      for (let H = 1.25; H < top; H += 1.25) seg(Wd(xa, H, 0), Wd(xb, H, 0), C.sideSeam);
+      for (let i = 0; i < 34; i++) {
+        const r1 = (i * 7919 + (sd > 0 ? 13 : 71)) % 97 / 97, r2 = (i * 4421 + 29) % 89 / 89, pal = PALETTES[(i * 3 + (sd > 0 ? 1 : 4)) % PALETTES.length];
+        const [hx2, hy2] = Wd(sd * (half + 0.6 + r1 * (BX - half - 0.9)), 0.3 + r2 * (top - 0.6), 0.03);
+        if (hx2 < -4 || hx2 > bw + 4) continue;
+        this.rect(g, hx2 - 1, hy2 - 1, i % 3 ? 3 : 4, i % 3 ? 2 : 3, pal.b);
+        this.rect(g, hx2 - 1, hy2 - 1, 2, 1, pal.a);
+      }
+    }
     const img = this.wallImage(wall, yaw);
     g.drawImage(img.cv, px(img.x0), py(img.top));
     const outline = (h, col, pad) => {
@@ -276,31 +294,8 @@ class Renderer {
         }
       }
     }
-    const falling = s.phase === "falling" || s.phase === "fall";
-    const zTarget = falling ? Math.min(1.1, 0.5 + s.fallT * 0.7) : s.phase === "climb" && s.st ? s.st.zc : 0.35;
-    this.zBody += (zTarget - this.zBody) * 0.12;
-    const zB = this.zBody, lying = falling ? lieK(s) : 0;
-    const j = bodyJoints(s);
+    const sk = poseOf(s, t);
     const th = wall.angle * Math.PI / 180, ct = Math.cos(th), st = Math.sin(th);
-    const toWallCoords = (x, H, D) => [x, H * ct + D * st, D * ct - H * st];
-    const blend = falling ? Math.min(1, s.fallT / 0.25) : 0, fallD = s.fallFromY * st + zB;
-    const W = (p, z) => {
-      if (!blend) return [p.x, p.y, z];
-      const w = toWallCoords(p.x, p.y, fallD + (z - zB));
-      return [p.x, p.y + (w[1] - p.y) * blend, z + (w[2] - z) * blend];
-    };
-    const J = (p, dz = 0) => W(p, zB + dz);
-    const endZ = (l) => {
-      if (falling) return zB;
-      if (s.drag && s.drag.limb === l) return HOLD_Z;
-      const k = s.contacts[l].kind;
-      return k === "hold" ? HOLD_Z : k === "wall" ? 0 : zB;
-    };
-    const E = (l) => {
-      const e = limbEnd(s, l, t);
-      if (!falling && s.contacts[l].kind === "ground" && !(s.drag && s.drag.limb === l)) return toWallCoords(e.x, 0, zB);
-      return W(e, endZ(l));
-    };
     const jit = s.phase === "climb" && s.unstable > 0 ? Math.round(Math.sin(t * 70) * (1 + s.unstable / GRACE)) : 0;
     const B3 = (p) => {
       const q = P3(p);
@@ -311,10 +306,9 @@ class Renderer {
       return py(f.y) - 1;
     };
     const onWall = (l) => s.contacts[l].kind === "wall" && !(s.drag && s.drag.limb === l);
+    const side = (l) => l === "lh" || l === "lf" ? "l" : "r";
     for (const l of ["lf", "rf"]) {
-      const hip = J(j[l]), end = E(l), sd = limbSide(l);
-      const dx = end[0] - hip[0], dy = end[1] - hip[1], d2 = Math.hypot(dx, dy) || 1e-6;
-      const knee = ik3(hip, end, 0.43, 0.42, [-dy / d2 * sd, dx / d2 * sd, lying ? 0.2 : 1.1]);
+      const hip = sk.hip[side(l)], knee = sk.knee[side(l)], end = sk.foot[side(l)];
       const [ax, ay] = B3(hip), [mx, my] = B3(knee), [ex, ey] = P3(end), gl = gyAt(end);
       this.line(g, ax, ay, mx, Math.min(my, gl), 3, C.shorts);
       this.line(g, mx, Math.min(my, gl), ex, Math.min(ey, gl), 2, C.skin);
@@ -322,15 +316,12 @@ class Renderer {
       if (onWall(l) && overlay) this.rect(g, ex - 2, ey + 1, 5, 1, "#8a7650");
       this.ends[l] = F(end);
     }
-    const pel = J(s.pelvis), neck = J(j.neck, -0.04);
-    const [plx, ply] = B3(J(j.lf)), [prx, pry] = B3(J(j.rf)), [slx, sly] = B3(J(j.lh, -0.04)), [srx, sry] = B3(J(j.rh, -0.04)), [bx, by] = B3(pel), [nx, ny] = B3(neck);
+    const [plx, ply] = B3(sk.hip.l), [prx, pry] = B3(sk.hip.r), [slx, sly] = B3(sk.shoulder.l), [srx, sry] = B3(sk.shoulder.r), [bx, by] = B3(sk.pelvis), [nx, ny] = B3(sk.neck);
     this.line(g, bx, by, nx, ny, 5, C.shirt);
     this.line(g, slx, sly, srx, sry, 3, C.shirt);
     this.line(g, plx, ply, prx, pry, 4, C.shorts);
     for (const l of ["lh", "rh"]) {
-      const sh = J(j[l], -0.04), end = E(l), sd = limbSide(l);
-      const dx = end[0] - sh[0], dy = end[1] - sh[1], d2 = Math.hypot(dx, dy) || 1e-6;
-      const elbow = ik3(sh, end, 0.32, 0.35, [-dy / d2 * -sd, dx / d2 * -sd, 0.8]);
+      const sh = sk.shoulder[side(l)], elbow = sk.elbow[side(l)], end = sk.hand[side(l)];
       const [ax, ay] = B3(sh), [mx, my] = B3(elbow), [ex, ey] = P3(end);
       this.line(g, ax, ay, mx, my, 2, C.skin);
       this.line(g, mx, my, ex, ey, 2, this.pumpColor(s.pump[l]));
@@ -338,10 +329,11 @@ class Renderer {
       if (onWall(l) && overlay) for (const [ox, oy] of [[-2, -2], [1, -2], [-2, 1], [1, 1]]) this.rect(g, ex + ox, ey + oy, 1, 1, C.chalk);
       this.ends[l] = F(end);
     }
-    const [hx, hy] = B3(J(j.head, -0.04));
+    const [hx, hy] = B3(sk.head);
     this.rect(g, nx - 1, ny - 2, 2, 3, C.skin);
     this.disc(g, hx, hy, 4, C.hair);
-    this.torso = F([(s.pelvis.x + j.neck.x) / 2, (s.pelvis.y + j.neck.y) / 2, zB]);
+    const mid = [(sk.pelvis[0] + sk.neck[0]) / 2, (sk.pelvis[1] + sk.neck[1]) / 2, (sk.pelvis[2] + sk.neck[2]) / 2];
+    this.torso = F(mid);
     if (overlay && s.mode === "manual" && (s.phase === "pre" || s.phase === "climb")) {
       const cx = Math.round((bx + nx) / 2), cy = Math.round((by + ny) / 2), col = o.bodyGrab ? "#37e0ff" : "#ffffff";
       this.rect(g, cx - 3, cy, 7, 1, col);
@@ -352,23 +344,23 @@ class Renderer {
       const k = age / 0.5;
       g.fillStyle = k < 0.6 ? "#ffffff" : "#c9d6e6";
       for (let i = 0; i < n; i++) {
-        const sd = i % 2 ? 1 : -1, sp = 0.25 + i * 0.37 % 0.5, q = W({ x: cx + sd * (spread + sp * k), y: 0 }, zB), [qx] = P3(q);
+        const sd = i % 2 ? 1 : -1, sp = 0.25 + i * 0.37 % 0.5, q = [cx + sd * (spread + sp * k), sk.pelvis[1], sk.pelvis[2]], [qx] = P3(q);
         g.fillRect(qx, gyAt(q) - Math.round(Math.sin(k * Math.PI) * (2 + i % 4 * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1);
       }
     };
     if (s.landT >= 0) {
       dust(s.landT, s.landX, 0.2, 10);
-      dust(s.landT - CROUCH_T - TOPPLE_T * 0.85, (s.pelvis.x + j.neck.x) / 2, 0.35, 16);
+      dust(s.landT - CROUCH_T - TOPPLE_T * 0.85, mid[0], 0.35, 16);
     }
     if (o.showForces && s.st && s.phase === "climb") {
       for (const l of ["lh", "rh", "lf", "rf"]) {
         const f = s.st.force[l], e = s.st.effort[l];
         if (!f || e === void 0 || s.drag && s.drag.limb === l) continue;
-        const col = e > 0.75 ? "#ff4040" : e > 0.4 ? "#ffb020" : "#4fe08a", end = E(l), [ex, ey] = P3(end), [tx, ty] = P3([end[0] + f[0] * 0.6, end[1] + f[1] * 0.6, end[2] + f[2] * 0.6]);
+        const col = e > 0.75 ? "#ff4040" : e > 0.4 ? "#ffb020" : "#4fe08a", end = l === "lh" || l === "rh" ? sk.hand[side(l)] : sk.foot[side(l)], [ex, ey] = P3(end), [tx, ty] = P3([end[0] + f[0] * 0.6, end[1] + f[1] * 0.6, end[2] + f[2] * 0.6]);
         this.line(g, ex, ey, tx, ty, 1, col);
         this.rect(g, tx - 1, ty - 1, 3, 3, col);
       }
-      const [cx, cy] = P3([s.pelvis.x, s.pelvis.y + 0.15, s.st.zc]);
+      const [cx, cy] = P3(s.sk ? s.sk.com : sk.com);
       this.rect(g, cx - 1, cy - 1, 3, 3, s.st.ok ? "#ffffff" : "#ff4040");
     }
     if (overlay && s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) {

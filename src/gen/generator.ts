@@ -2,7 +2,7 @@
 import { Hold, HoldType, Wall } from '../core/types.js';
 import { Rng } from './rng.js';
 
-export const GEN_VERSION = 1;
+export const GEN_VERSION = 2;
 export const WALL_W = 4, WALL_H = 4.5;
 
 /** 一條生成路線的身分：同樣的內容一定生成同一條線 */
@@ -39,7 +39,7 @@ export function generate(spec: RouteSpec): Wall {
   const weights = typeWeights(p, angle);
   const stepLo = clamp(0.28 + 0.03 * p, 0.22, 0.55), stepHi = clamp(0.42 + 0.05 * p, 0.34, 0.8);
   const sideMax = clamp(0.25 + 0.05 * p, 0.2, 0.6);
-  const footPerHold = clamp(2 - 0.22 * p, 0.2, 2.6);
+  const footPerHold = clamp(2 - 0.12 * p, 1, 2.6); // 每顆手點下方至少一顆腳點：膝蓋和髖有活動度限制後，沒有腳點就真的踩不上去
   const sidepull = clamp(0.05 * (p - 1), 0, 0.35);
 
   // 1. 起攀點：兩手、兩腳

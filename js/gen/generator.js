@@ -1,5 +1,5 @@
-import { Rng } from "./rng.js?v=f97cae0782";
-const GEN_VERSION = 1;
+import { Rng } from "./rng.js?v=42da64d9be";
+const GEN_VERSION = 2;
 const WALL_W = 4, WALL_H = 4.5;
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -31,7 +31,7 @@ function generate(spec) {
   const weights = typeWeights(p, angle);
   const stepLo = clamp(0.28 + 0.03 * p, 0.22, 0.55), stepHi = clamp(0.42 + 0.05 * p, 0.34, 0.8);
   const sideMax = clamp(0.25 + 0.05 * p, 0.2, 0.6);
-  const footPerHold = clamp(2 - 0.22 * p, 0.2, 2.6);
+  const footPerHold = clamp(2 - 0.12 * p, 1, 2.6);
   const sidepull = clamp(0.05 * (p - 1), 0, 0.35);
   let cx = rng.range(1.5, 2.5);
   const startType = () => p < 3 ? "jug" : rng.pick(["jug", "edge"], [1, p - 2]);

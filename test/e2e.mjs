@@ -45,7 +45,7 @@ try {
   const practice = findPath(testWall(0));
   // ---------- 桌機 ----------
   const pg = await open('desktop', { width: 1100, height: 800 }, false);
-  check('一進來是選單，有 21 關，只有第 1 關可以玩', await pg.evaluate(() => { const b = [...document.querySelectorAll('#levels .lv')]; return !document.querySelector('#menu').classList.contains('hidden') && b.length === 21 && b.filter(x => !x.disabled).length === 1; }));
+  check('一進來是選單，有 21 關，V0～V2 的 9 關一開始就可以玩，其他鎖著', await pg.evaluate(() => { const b = [...document.querySelectorAll('#levels .lv')]; return !document.querySelector('#menu').classList.contains('hidden') && b.length === 21 && b.filter(x => !x.disabled).length === 9 && b.slice(0, 9).every(x => !x.disabled); }));
   await pg.screenshot({ path: OUT + '/tb_0_menu.png' });
   await pg.click('#btnPractice');
   check('練習牆：起攀前', (await T(pg)).phase === 'pre' && (await T(pg)).kind === 'practice');
@@ -112,7 +112,7 @@ try {
   const link = await pg.evaluate(() => navigator.clipboard.readText());
   check('複製挑戰連結：帶路線和成績', /[?&]r=L0/.test(link) && /[?&]s=1x\d+/.test(link), link);
   await pg.click('#btnMenu2');
-  check('回選單：第 1 關打勾、第 2 關解鎖', await pg.evaluate(() => { const b = [...document.querySelectorAll('#levels .lv')]; return b[0].classList.contains('done') && !b[1].disabled && b[2].disabled; }));
+  check('回選單：第 1 關打勾；V0～V2 的 9 關都開著，第 10 關鎖著', await pg.evaluate(() => { const b = [...document.querySelectorAll('#levels .lv')]; return b[0].classList.contains('done') && b.slice(0, 9).every(x => !x.disabled) && b[9].disabled; }));
   await pg.reload(); await pg.waitForFunction(() => window.__tb);
   check('重新整理後進度還在', await pg.evaluate(() => __tb.save.unlocked === 1 && !!__tb.save.best.L0));
 
@@ -142,7 +142,7 @@ try {
   // 用手指拖：旁邊出現放大鏡
   const touch = (type, x, y) => ph.evaluate(([type, x, y]) => document.querySelector('#cv').dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 7, clientX: x, clientY: y, bubbles: true })), [type, x, y]);
   { const [x, y] = await limbXY(ph, 'rh'); await touch('pointerdown', x, y); const [x2, y2] = await screen(ph, 2.5, 2.33); await touch('pointermove', x2, y2); await ph.waitForTimeout(300); }
-  check('手指拖手腳時出現放大鏡：直徑 264、放大 2 倍', await ph.evaluate(() => { const l = document.querySelector('#loupe'); return !!__tb.s.drag && !l.classList.contains('hidden') && l.offsetWidth === 264 && Math.abs(l.clientWidth / l.width / __tb.scale - 2) < 0.15; }), await ph.evaluate(() => { const l = document.querySelector('#loupe'); return JSON.stringify([l.clientWidth, l.width, __tb.scale]); }));
+  check('手指拖手腳時右下角出現放大鏡：直徑 264、放大 2 倍', await ph.evaluate(() => { const l = document.querySelector('#loupe'); return !!__tb.s.drag && !l.classList.contains('hidden') && l.offsetWidth === 264 && Math.abs(l.clientWidth / l.width / __tb.scale - 2) < 0.15 && (() => { const r = l.getBoundingClientRect(), st = document.querySelector('#stage').getBoundingClientRect(); return Math.abs(st.right - r.right - 8) < 2 && Math.abs(st.bottom - r.bottom - 8) < 2; })(); }), await ph.evaluate(() => { const l = document.querySelector('#loupe'); return JSON.stringify([l.clientWidth, l.width, __tb.scale]); }));
   await ph.screenshot({ path: OUT + '/tb_9_phone_loupe.png' });
   for (let i = 0; i < 4; i++) { const [x2, y2] = await screen(ph, 2.5, 2.35); await touch('pointermove', x2, y2); await ph.waitForTimeout(80); }
   { const [x2, y2] = await screen(ph, 2.5, 2.35); await touch('pointermove', x2, y2); await touch('pointerup', x2, y2); await ph.waitForTimeout(150); }
@@ -152,8 +152,14 @@ try {
   check('手機沒有側面圖，有「視角」鈕', await ph.evaluate(() => !__tb.sideOn && !document.querySelector('#btnView').classList.contains('hidden')));
   await ph.tap('#btnView'); await ph.waitForTimeout(400);
   const tilt = g => ph.evaluate(g => window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta: 45, gamma: g })), g);
-  await tilt(2); await tilt(26); await ph.waitForTimeout(500);
-  check('傾斜手機後視角轉過去', await ph.evaluate(() => __tb.yaw > 0.5 && __tb.yaw < 0.7), await ph.evaluate(() => JSON.stringify([__tb.yaw, document.querySelector('#btnView').className, document.querySelector('#hint').textContent])));
+  // 靈敏度 2.5 倍、最近 8 筆平均：先送 8 筆 2° 當正面，再送 8 筆 14°（中間夾抖動），平均差 12° → 視角 30°
+  for (let i = 0; i < 8; i++) await tilt(2);
+  await tilt(14); await ph.waitForTimeout(60);
+  const early = await ph.evaluate(() => __tb.yawTarget);
+  for (const g of [20, 8, 14, 17, 11, 14, 14]) await tilt(g);
+  await ph.waitForTimeout(500);
+  check('陀螺儀用移動視窗平均：只來一筆新數值時視角只動一點點', Math.abs(early - (1.5 * 2.5 * Math.PI) / 180) < 0.01, String(early));
+  check('傾斜手機後視角轉過去（12° × 2.5 = 30°）', await ph.evaluate(() => Math.abs(__tb.yaw - Math.PI / 6) < 0.02), await ph.evaluate(() => JSON.stringify([__tb.yaw, document.querySelector('#btnView').className, document.querySelector('#hint').textContent])));
   await ph.screenshot({ path: OUT + '/tb_9b_phone_yaw.png' });
   await move(ph, ['rf', practice.start[2][1]]);
   check('轉了視角還是點得到：右腳拖到另一顆起攀腳點', await ph.evaluate(id => __tb.s.contacts.rf.kind === 'hold' && __tb.s.contacts.rf.id === id, practice.start[2][1]), JSON.stringify(await ph.evaluate(() => __tb.s.contacts.rf)));
