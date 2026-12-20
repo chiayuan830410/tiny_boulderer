@@ -2,11 +2,11 @@
 import { LIMBS, Limb, Vec } from './core/types.js';
 import { dist } from './core/body.js';
 import { ANGLES } from './core/wall.js';
-import { CROUCH_T, SNAP, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bodyJoints, canPick, dragTo, endDrag, handOnHold, limbEnd, moveBody, newState, setMode, step } from './core/sim.js';
+import { CROUCH_T, SNAP, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step } from './core/sim.js';
 import { LEVELS } from './gen/levels.js';
 import { searchRoute } from './gen/grade.js';
 import { GROUND_M, PPM, Renderer, View } from './render/draw.js';
-import { flatBounds, project, unproject } from './render/persp.js';
+import { MAX_YAW, flatBounds, project, unproject } from './render/persp.js';
 import { setSound, sfx, unlockAudio } from './ui/audio.js';
 import { Best, better, load, store } from './ui/storage.js';
 import { Route, angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from './ui/route.js';
@@ -15,6 +15,11 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 const cv = $<HTMLCanvasElement>('cv'), stage = $('stage'), loupe = $<HTMLCanvasElement>('loupe');
 const ctx = cv.getContext('2d')!, lctx = loupe.getContext('2d')!;
 const renderer = new Renderer(ctx);
+// 實驗（SPEC 第 21 節）：電腦多一個側面圖；手機可以用陀螺儀轉視角
+const cv2 = $<HTMLCanvasElement>('cv2'), ctx2 = cv2.getContext('2d')!, renderer2 = new Renderer(ctx2);
+const SIDE_YAW = -Math.PI / 2; // 側面圖：從左側看，人在牆的右邊
+let view2: View = { x0: 0, y0: 0, w: 3, h: 4.75 }, sideOn = false;
+let yaw = 0, yawTarget = 0, gyroOn = false, gyroBase: number | null = null, gyroSeen = false;
 const save = load();
 setSound(save.sound);
 
@@ -41,7 +46,20 @@ function layout(): void {
   document.body.classList.toggle('phone', phone);
   const wallH = Math.min(flatBounds(s.wall).top, 4.7) + GROUND_M + 0.05;
   scale = clamp(phone ? Math.round(w / (2.7 * PPM)) : Math.floor(h / (wallH * PPM)), 1, 6);
-  cv.width = Math.ceil(w / scale); cv.height = Math.ceil(h / scale);
+  // 電腦夠寬時，右邊切一塊畫側面圖
+  sideOn = !phone && w >= 760;
+  let sideW = 0;
+  if (sideOn) {
+    const fb2 = flatBounds(s.wall, SIDE_YAW), x0 = fb2.x0 - 0.35, x1 = fb2.x1 + 1.5;
+    sideW = Math.min(Math.floor(w * 0.42), Math.ceil((x1 - x0) * PPM * scale));
+    cv2.width = Math.ceil(sideW / scale); cv2.height = Math.ceil(h / scale);
+    cv2.style.width = cv2.width * scale + 'px'; cv2.style.height = cv2.height * scale + 'px';
+    ctx2.imageSmoothingEnabled = false;
+    view2 = { x0, y0: -GROUND_M, w: cv2.width / PPM, h: cv2.height / PPM };
+  }
+  cv2.classList.toggle('hidden', !sideOn);
+  const mainW = w - sideW;
+  cv.width = Math.ceil(mainW / scale); cv.height = Math.ceil(h / scale);
   cv.style.width = cv.width * scale + 'px'; cv.style.height = cv.height * scale + 'px';
   ctx.imageSmoothingEnabled = false;
   view.w = cv.width / PPM; view.h = cv.height / PPM;
@@ -49,9 +67,9 @@ function layout(): void {
 }
 function camTarget(): Vec {
   // 都用畫面上的位置算（牆有透視時，牆頂會比較寬或比較窄）
-  const wall = s.wall, fb = flatBounds(wall), width = fb.x1 - fb.x0;
-  let f = project(wall, { x: s.pelvis.x, y: s.pelvis.y + 0.35 });
-  if (s.drag) { const t = project(wall, s.drag.target); f = { x: f.x + (t.x - f.x) * 0.25, y: f.y + (t.y - f.y) * 0.25 }; }
+  const wall = s.wall, fb = flatBounds(wall, yaw), width = fb.x1 - fb.x0;
+  let f = project(wall, { x: s.pelvis.x, y: s.pelvis.y + 0.35 }, 0.3, yaw);
+  if (s.drag) { const t = project(wall, s.drag.target, 0, yaw); f = { x: f.x + (t.x - f.x) * 0.25, y: f.y + (t.y - f.y) * 0.25 }; }
   const x = view.w >= width ? fb.x0 + (width - view.w) / 2 : clamp(f.x - view.w / 2, fb.x0 - 0.15, fb.x1 - view.w + 0.15);
   const y = view.h >= fb.top + GROUND_M ? -GROUND_M : clamp(f.y - view.h * 0.42, -GROUND_M, fb.top - view.h + 0.1);
   return { x, y };
@@ -74,13 +92,19 @@ function startRoute(r: Route, keepChallenge = false): void {
 function restart(): void { startRoute(route, true); }
 
 // ---------- 輸入 ----------
-function toWorld(e: { clientX: number; clientY: number }): Vec {
+/** 螢幕上的位置 → 畫面座標（公尺） */
+function toFlat(e: { clientX: number; clientY: number }): Vec {
   const r = cv.getBoundingClientRect();
-  return unproject(s.wall, { x: view.x0 + ((e.clientX - r.left) / r.width) * view.w, y: view.y0 + (1 - (e.clientY - r.top) / r.height) * view.h }); // 反算透視
+  return { x: view.x0 + ((e.clientX - r.left) / r.width) * view.w, y: view.y0 + (1 - (e.clientY - r.top) / r.height) * view.h };
 }
+/** 螢幕上的位置 → 牆面上的位置（反算透視和視角） */
+const toWorld = (e: { clientX: number; clientY: number }): Vec => unproject(s.wall, toFlat(e), yaw);
 /** 牆面上的位置 → 螢幕上的位置（測試用） */
 function toScreen(p: Vec): Vec {
-  const r = cv.getBoundingClientRect(), f = project(s.wall, p);
+  return flatToScreen(project(s.wall, p, 0, yaw));
+}
+function flatToScreen(f: Vec): Vec {
+  const r = cv.getBoundingClientRect();
   return { x: r.left + ((f.x - view.x0) / view.w) * r.width, y: r.top + (1 - (f.y - view.y0) / view.h) * r.height };
 }
 const capture = (e: PointerEvent): void => { try { cv.setPointerCapture(e.pointerId); } catch { /* 沒抓到也沒關係 */ } };
@@ -89,17 +113,16 @@ const pickRadius = (): number => (phone ? 0.24 : 0.17);
 cv.addEventListener('pointerdown', e => {
   unlockAudio();
   if (inMenu || (s.phase !== 'pre' && s.phase !== 'climb')) return;
-  const p = toWorld(e);
+  const p = toWorld(e), f = toFlat(e);
   let best: Limb | null = null, bd = pickRadius();
-  for (const l of LIMBS) { const d = dist(limbEnd(s, l, now), p); if (d < bd) { bd = d; best = l; } }
+  for (const l of LIMBS) { const d = dist(renderer.ends[l], f); if (d < bd) { bd = d; best = l; } } // 用畫面上的位置比，手腳離牆有遠近也點得到
   if (best) {
     if (beginDrag(s, best, p)) { capture(e); touchDrag = e.pointerType !== 'mouse'; pointer = { x: e.clientX, y: e.clientY }; }
     else if (!canPick(s, best)) say('只剩這隻手抓著，放掉會撐不住');
     return;
   }
   if (s.mode === 'manual') {
-    const j = bodyJoints(s), mid = { x: (s.pelvis.x + j.neck.x) / 2, y: (s.pelvis.y + j.neck.y) / 2 };
-    if (dist(mid, p) < 0.35) { bodyGrab = { dx: s.pelvis.x - p.x, dy: s.pelvis.y - p.y }; capture(e); }
+    if (dist(renderer.torso, f) < 0.35) { bodyGrab = { dx: s.pelvis.x - p.x, dy: s.pelvis.y - p.y }; capture(e); }
   }
 });
 cv.addEventListener('pointermove', e => {
@@ -127,6 +150,28 @@ on('btnAgain', restart);
 on('btnAngle', () => { if (route.kind !== 'practice') return; const next = ANGLES[(ANGLES.indexOf(route.angle) + 1) % ANGLES.length]; startRoute({ kind: 'practice', angle: next }); say(`牆面換成 ${angleName(next)}`); });
 on('btnForce', () => { showForces = !showForces; $('btnForce').classList.toggle('on', showForces); });
 on('btnSound', () => { save.sound = !save.sound; setSound(save.sound); store(save); unlockAudio(); $('btnSound').textContent = save.sound ? '音效：開' : '音效：關'; });
+// 陀螺儀視角（手機）：左右傾斜手機就轉視角
+function onTilt(e: DeviceOrientationEvent): void {
+  if (!gyroOn || e.gamma === null) return;
+  gyroSeen = true;
+  if (gyroBase === null) gyroBase = e.gamma;
+  yawTarget = clamp(((e.gamma - gyroBase) * 1.5 * Math.PI) / 180, -MAX_YAW, MAX_YAW);
+}
+on('btnView', () => {
+  if (gyroOn) { gyroOn = false; yawTarget = 0; window.removeEventListener('deviceorientation', onTilt); $('btnView').classList.remove('on'); say('視角回到正面'); return; }
+  const start = (): void => {
+    gyroOn = true; gyroBase = null; gyroSeen = false;
+    window.addEventListener('deviceorientation', onTilt);
+    $('btnView').classList.add('on'); say('左右傾斜手機可以轉視角；再按一次回正面', 3);
+    setTimeout(() => { if (gyroOn && !gyroSeen) say('這台裝置沒有提供傾斜感應的資料', 3); }, 1500);
+  };
+  const DOE = (window as unknown as { DeviceOrientationEvent?: { requestPermission?: () => Promise<string> } }).DeviceOrientationEvent;
+  if (!DOE) { say('這台裝置沒有傾斜感應'); return; }
+  // iPhone 要先問權限；問不到也先試著收資料，1.5 秒內沒有資料才提示
+  if (typeof DOE.requestPermission === 'function') DOE.requestPermission().then(r => (r === 'denied' ? say('沒有取得感應的權限，請到瀏覽器設定裡允許動作與方向') : start()), () => start());
+  else start();
+});
+if (!('ontouchstart' in window) && !(navigator.maxTouchPoints > 0)) $('btnView').classList.add('hidden'); // 沒有觸控的裝置不顯示
 on('btnMenu', () => openMenu());
 on('btnMenu2', () => openMenu());
 on('btnNext', () => { if (route.kind === 'level' && route.idx + 1 < LEVELS.length) startRoute({ kind: 'level', idx: route.idx + 1 }); });
@@ -266,10 +311,10 @@ function drawLoupe(): void {
   const show = !!s.drag && touchDrag;
   loupe.classList.toggle('hidden', !show);
   if (!show || !s.drag) return;
-  const size = loupe.clientWidth || 132, R = Math.max(12, Math.round(size / (scale * 2)));
+  const size = loupe.clientWidth || 264, R = Math.max(12, Math.round(size / (scale * 2)));
   if (loupe.width !== R) { loupe.width = R; loupe.height = R; }
   lctx.imageSmoothingEnabled = false;
-  const ft = project(s.wall, s.drag.target), tx = Math.round((ft.x - view.x0) * PPM), ty = cv.height - Math.round((ft.y - view.y0) * PPM);
+  const ft = project(s.wall, s.drag.target, 0, yaw), tx = Math.round((ft.x - view.x0) * PPM), ty = cv.height - Math.round((ft.y - view.y0) * PPM);
   lctx.fillStyle = '#1b1f2a'; lctx.fillRect(0, 0, R, R);
   lctx.drawImage(cv, tx - (R >> 1), ty - (R >> 1), R, R, 0, 0, R, R);
   const c = R >> 1;
@@ -289,7 +334,9 @@ function frame(t: number): void {
   const ct = camTarget();
   view.x0 += (ct.x - view.x0) * 0.18; view.y0 += (ct.y - view.y0) * (s.phase === 'falling' ? 0.5 : 0.18);
   if (s.drag) dragTo(s, toWorld({ clientX: pointer.x, clientY: pointer.y })); // 鏡頭移動時，拖著的手腳要繼續跟著手指
-  renderer.draw(s, view, now, !!bodyGrab, showForces);
+  yaw += (yawTarget - yaw) * 0.2; if (Math.abs(yaw - yawTarget) < 0.002) yaw = yawTarget;
+  renderer.draw(s, view, now, { bodyGrab: !!bodyGrab, showForces, yaw });
+  if (sideOn) renderer2.draw(s, view2, now, { showForces, yaw: SIDE_YAW, overlay: false });
   // 落地瞬間畫面輕震：腳著地一下，背著地再一下
   const bump = (age: number, amp: number): number => (age >= 0 && age < 0.2 ? Math.sin(age * 90) * amp * (1 - age / 0.2) : 0);
   const shake = s.landT < 0 ? 0 : Math.round(bump(s.landT, 3) + bump(s.landT - CROUCH_T - TOPPLE_T * 0.85, 5));
@@ -306,4 +353,4 @@ if (linked) { challenge = linked.challenge; startRoute(linked.route, true); } el
 requestAnimationFrame(frame);
 
 // 給測試用
-(window as unknown as { __tb: unknown }).__tb = { get s() { return s; }, get view() { return view; }, get route() { return route; }, get scale() { return scale; }, save, startRoute, toScreen };
+(window as unknown as { __tb: unknown }).__tb = { get s() { return s; }, get view() { return view; }, get route() { return route; }, get scale() { return scale; }, get yaw() { return yaw; }, get sideOn() { return sideOn; }, save, startRoute, toScreen, limbScreen: (l: Limb) => flatToScreen(renderer.ends[l]) };

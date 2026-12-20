@@ -1,18 +1,22 @@
-import { LIMBS } from "./core/types.js?v=170082cc3e";
-import { dist } from "./core/body.js?v=170082cc3e";
-import { ANGLES } from "./core/wall.js?v=170082cc3e";
-import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bodyJoints, canPick, dragTo, endDrag, handOnHold, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=170082cc3e";
-import { LEVELS } from "./gen/levels.js?v=170082cc3e";
-import { searchRoute } from "./gen/grade.js?v=170082cc3e";
-import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=170082cc3e";
-import { flatBounds, project, unproject } from "./render/persp.js?v=170082cc3e";
-import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=170082cc3e";
-import { better, load, store } from "./ui/storage.js?v=170082cc3e";
-import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=170082cc3e";
+import { LIMBS } from "./core/types.js?v=f97cae0782";
+import { dist } from "./core/body.js?v=f97cae0782";
+import { ANGLES } from "./core/wall.js?v=f97cae0782";
+import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step } from "./core/sim.js?v=f97cae0782";
+import { LEVELS } from "./gen/levels.js?v=f97cae0782";
+import { searchRoute } from "./gen/grade.js?v=f97cae0782";
+import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=f97cae0782";
+import { MAX_YAW, flatBounds, project, unproject } from "./render/persp.js?v=f97cae0782";
+import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=f97cae0782";
+import { better, load, store } from "./ui/storage.js?v=f97cae0782";
+import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=f97cae0782";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage"), loupe = $("loupe");
 const ctx = cv.getContext("2d"), lctx = loupe.getContext("2d");
 const renderer = new Renderer(ctx);
+const cv2 = $("cv2"), ctx2 = cv2.getContext("2d"), renderer2 = new Renderer(ctx2);
+const SIDE_YAW = -Math.PI / 2;
+let view2 = { x0: 0, y0: 0, w: 3, h: 4.75 }, sideOn = false;
+let yaw = 0, yawTarget = 0, gyroOn = false, gyroBase = null, gyroSeen = false;
 const save = load();
 setSound(save.sound);
 let route = { kind: "practice", angle: 0 };
@@ -38,7 +42,21 @@ function layout() {
   document.body.classList.toggle("phone", phone);
   const wallH = Math.min(flatBounds(s.wall).top, 4.7) + GROUND_M + 0.05;
   scale = clamp(phone ? Math.round(w / (2.7 * PPM)) : Math.floor(h / (wallH * PPM)), 1, 6);
-  cv.width = Math.ceil(w / scale);
+  sideOn = !phone && w >= 760;
+  let sideW = 0;
+  if (sideOn) {
+    const fb2 = flatBounds(s.wall, SIDE_YAW), x0 = fb2.x0 - 0.35, x1 = fb2.x1 + 1.5;
+    sideW = Math.min(Math.floor(w * 0.42), Math.ceil((x1 - x0) * PPM * scale));
+    cv2.width = Math.ceil(sideW / scale);
+    cv2.height = Math.ceil(h / scale);
+    cv2.style.width = cv2.width * scale + "px";
+    cv2.style.height = cv2.height * scale + "px";
+    ctx2.imageSmoothingEnabled = false;
+    view2 = { x0, y0: -GROUND_M, w: cv2.width / PPM, h: cv2.height / PPM };
+  }
+  cv2.classList.toggle("hidden", !sideOn);
+  const mainW = w - sideW;
+  cv.width = Math.ceil(mainW / scale);
   cv.height = Math.ceil(h / scale);
   cv.style.width = cv.width * scale + "px";
   cv.style.height = cv.height * scale + "px";
@@ -50,10 +68,10 @@ function layout() {
   view.y0 = t.y;
 }
 function camTarget() {
-  const wall = s.wall, fb = flatBounds(wall), width = fb.x1 - fb.x0;
-  let f = project(wall, { x: s.pelvis.x, y: s.pelvis.y + 0.35 });
+  const wall = s.wall, fb = flatBounds(wall, yaw), width = fb.x1 - fb.x0;
+  let f = project(wall, { x: s.pelvis.x, y: s.pelvis.y + 0.35 }, 0.3, yaw);
   if (s.drag) {
-    const t = project(wall, s.drag.target);
+    const t = project(wall, s.drag.target, 0, yaw);
     f = { x: f.x + (t.x - f.x) * 0.25, y: f.y + (t.y - f.y) * 0.25 };
   }
   const x = view.w >= width ? fb.x0 + (width - view.w) / 2 : clamp(f.x - view.w / 2, fb.x0 - 0.15, fb.x1 - view.w + 0.15);
@@ -80,12 +98,16 @@ function startRoute(r, keepChallenge = false) {
 function restart() {
   startRoute(route, true);
 }
-function toWorld(e) {
+function toFlat(e) {
   const r = cv.getBoundingClientRect();
-  return unproject(s.wall, { x: view.x0 + (e.clientX - r.left) / r.width * view.w, y: view.y0 + (1 - (e.clientY - r.top) / r.height) * view.h });
+  return { x: view.x0 + (e.clientX - r.left) / r.width * view.w, y: view.y0 + (1 - (e.clientY - r.top) / r.height) * view.h };
 }
+const toWorld = (e) => unproject(s.wall, toFlat(e), yaw);
 function toScreen(p) {
-  const r = cv.getBoundingClientRect(), f = project(s.wall, p);
+  return flatToScreen(project(s.wall, p, 0, yaw));
+}
+function flatToScreen(f) {
+  const r = cv.getBoundingClientRect();
   return { x: r.left + (f.x - view.x0) / view.w * r.width, y: r.top + (1 - (f.y - view.y0) / view.h) * r.height };
 }
 const capture = (e) => {
@@ -98,10 +120,10 @@ const pickRadius = () => phone ? 0.24 : 0.17;
 cv.addEventListener("pointerdown", (e) => {
   unlockAudio();
   if (inMenu || s.phase !== "pre" && s.phase !== "climb") return;
-  const p = toWorld(e);
+  const p = toWorld(e), f = toFlat(e);
   let best = null, bd = pickRadius();
   for (const l of LIMBS) {
-    const d = dist(limbEnd(s, l, now), p);
+    const d = dist(renderer.ends[l], f);
     if (d < bd) {
       bd = d;
       best = l;
@@ -116,8 +138,7 @@ cv.addEventListener("pointerdown", (e) => {
     return;
   }
   if (s.mode === "manual") {
-    const j = bodyJoints(s), mid = { x: (s.pelvis.x + j.neck.x) / 2, y: (s.pelvis.y + j.neck.y) / 2 };
-    if (dist(mid, p) < 0.35) {
+    if (dist(renderer.torso, f) < 0.35) {
       bodyGrab = { dx: s.pelvis.x - p.x, dy: s.pelvis.y - p.y };
       capture(e);
     }
@@ -173,6 +194,41 @@ on("btnSound", () => {
   unlockAudio();
   $("btnSound").textContent = save.sound ? "\u97F3\u6548\uFF1A\u958B" : "\u97F3\u6548\uFF1A\u95DC";
 });
+function onTilt(e) {
+  if (!gyroOn || e.gamma === null) return;
+  gyroSeen = true;
+  if (gyroBase === null) gyroBase = e.gamma;
+  yawTarget = clamp((e.gamma - gyroBase) * 1.5 * Math.PI / 180, -MAX_YAW, MAX_YAW);
+}
+on("btnView", () => {
+  if (gyroOn) {
+    gyroOn = false;
+    yawTarget = 0;
+    window.removeEventListener("deviceorientation", onTilt);
+    $("btnView").classList.remove("on");
+    say("\u8996\u89D2\u56DE\u5230\u6B63\u9762");
+    return;
+  }
+  const start = () => {
+    gyroOn = true;
+    gyroBase = null;
+    gyroSeen = false;
+    window.addEventListener("deviceorientation", onTilt);
+    $("btnView").classList.add("on");
+    say("\u5DE6\u53F3\u50BE\u659C\u624B\u6A5F\u53EF\u4EE5\u8F49\u8996\u89D2\uFF1B\u518D\u6309\u4E00\u6B21\u56DE\u6B63\u9762", 3);
+    setTimeout(() => {
+      if (gyroOn && !gyroSeen) say("\u9019\u53F0\u88DD\u7F6E\u6C92\u6709\u63D0\u4F9B\u50BE\u659C\u611F\u61C9\u7684\u8CC7\u6599", 3);
+    }, 1500);
+  };
+  const DOE = window.DeviceOrientationEvent;
+  if (!DOE) {
+    say("\u9019\u53F0\u88DD\u7F6E\u6C92\u6709\u50BE\u659C\u611F\u61C9");
+    return;
+  }
+  if (typeof DOE.requestPermission === "function") DOE.requestPermission().then((r) => r === "denied" ? say("\u6C92\u6709\u53D6\u5F97\u611F\u61C9\u7684\u6B0A\u9650\uFF0C\u8ACB\u5230\u700F\u89BD\u5668\u8A2D\u5B9A\u88E1\u5141\u8A31\u52D5\u4F5C\u8207\u65B9\u5411") : start(), () => start());
+  else start();
+});
+if (!("ontouchstart" in window) && !(navigator.maxTouchPoints > 0)) $("btnView").classList.add("hidden");
 on("btnMenu", () => openMenu());
 on("btnMenu2", () => openMenu());
 on("btnNext", () => {
@@ -330,13 +386,13 @@ function drawLoupe() {
   const show = !!s.drag && touchDrag;
   loupe.classList.toggle("hidden", !show);
   if (!show || !s.drag) return;
-  const size = loupe.clientWidth || 132, R = Math.max(12, Math.round(size / (scale * 2)));
+  const size = loupe.clientWidth || 264, R = Math.max(12, Math.round(size / (scale * 2)));
   if (loupe.width !== R) {
     loupe.width = R;
     loupe.height = R;
   }
   lctx.imageSmoothingEnabled = false;
-  const ft = project(s.wall, s.drag.target), tx = Math.round((ft.x - view.x0) * PPM), ty = cv.height - Math.round((ft.y - view.y0) * PPM);
+  const ft = project(s.wall, s.drag.target, 0, yaw), tx = Math.round((ft.x - view.x0) * PPM), ty = cv.height - Math.round((ft.y - view.y0) * PPM);
   lctx.fillStyle = "#1b1f2a";
   lctx.fillRect(0, 0, R, R);
   lctx.drawImage(cv, tx - (R >> 1), ty - (R >> 1), R, R, 0, 0, R, R);
@@ -366,7 +422,10 @@ function frame(t) {
   view.x0 += (ct.x - view.x0) * 0.18;
   view.y0 += (ct.y - view.y0) * (s.phase === "falling" ? 0.5 : 0.18);
   if (s.drag) dragTo(s, toWorld({ clientX: pointer.x, clientY: pointer.y }));
-  renderer.draw(s, view, now, !!bodyGrab, showForces);
+  yaw += (yawTarget - yaw) * 0.2;
+  if (Math.abs(yaw - yawTarget) < 2e-3) yaw = yawTarget;
+  renderer.draw(s, view, now, { bodyGrab: !!bodyGrab, showForces, yaw });
+  if (sideOn) renderer2.draw(s, view2, now, { showForces, yaw: SIDE_YAW, overlay: false });
   const bump = (age, amp) => age >= 0 && age < 0.2 ? Math.sin(age * 90) * amp * (1 - age / 0.2) : 0;
   const shake = s.landT < 0 ? 0 : Math.round(bump(s.landT, 3) + bump(s.landT - CROUCH_T - TOPPLE_T * 0.85, 5));
   cv.style.transform = shake ? `translateY(${shake}px)` : "";
@@ -392,5 +451,9 @@ window.__tb = { get s() {
   return route;
 }, get scale() {
   return scale;
-}, save, startRoute, toScreen };
+}, get yaw() {
+  return yaw;
+}, get sideOn() {
+  return sideOn;
+}, save, startRoute, toScreen, limbScreen: (l) => flatToScreen(renderer.ends[l]) };
 //# sourceMappingURL=main.js.map

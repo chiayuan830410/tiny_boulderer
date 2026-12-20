@@ -246,4 +246,11 @@ test('透視：垂直牆不變；外傾上寬下窄、slab 上窄下寬；畫面
     assert.ok(Math.abs(q.x - p.x) < 1e-9 && Math.abs(q.y - p.y) < 1e-9);
   }
   assert.ok(project(wall(35), { x: 0, y: 4.5 }).x < 0 && project(wall(-10), { x: 0, y: 4.5 }).x > 0);
+  // 轉了視角也要反算得回來（陀螺儀視角下還要能點）
+  for (const a of [-10, 0, 35]) for (const yaw of [-0.9, 0.4, 0.95]) for (const p of [{ x: 0.3, y: 0.2 }, { x: 2, y: 2.4 }, { x: 3.7, y: 4.4 }]) {
+    const q = unproject(wall(a), project(wall(a), p, 0, yaw), yaw);
+    assert.ok(Math.abs(q.x - p.x) < 1e-4 && Math.abs(q.y - p.y) < 1e-4, `角度 ${a} 視角 ${yaw}`);
+  }
+  // 從側面看（視角 -90°）：離牆越遠的東西在畫面上越右邊
+  assert.ok(project(wall(0), { x: 2, y: 1 }, 0.5, -Math.PI / 2).x > project(wall(0), { x: 2, y: 1 }, 0, -Math.PI / 2).x + 0.4);
 });

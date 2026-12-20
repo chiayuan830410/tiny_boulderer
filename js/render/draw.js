@@ -1,14 +1,16 @@
-import { isHand } from "../core/types.js?v=170082cc3e";
-import { limbSide, twoBone } from "../core/body.js?v=170082cc3e";
-import { flatBounds, project, zoomAt } from "./persp.js?v=170082cc3e";
-import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=170082cc3e";
+import { isHand } from "../core/types.js?v=f97cae0782";
+import { limbSide } from "../core/body.js?v=f97cae0782";
+import { WALL_THICK, flatBounds, project, projectWorld } from "./persp.js?v=f97cae0782";
+import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, bodyJoints, canReach, lieK, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=f97cae0782";
 const PPM = 48;
 const GROUND_M = 0.25;
+const HOLD_Z = 0.05;
 const C = {
   wall: "#cdb892",
   wallDark: "#bda67d",
   seam: "#a8916a",
   nut: "#b39c74",
+  wallSide: "#6f5d42",
   mat: "#2f4a6b",
   matTop: "#3d5f88",
   gym: "#232836",
@@ -43,11 +45,31 @@ const FONT = {
   O: ["###", "#.#", "#.#", "#.#", "###"],
   P: ["###", "#.#", "###", "#..", "#.."]
 };
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const len = (a) => Math.hypot(a[0], a[1], a[2]);
+function ik3(J, E, a, b, bend) {
+  const v = sub(E, J), d = len(v) || 1e-6, u = [v[0] / d, v[1] / d, v[2] / d];
+  if (d >= a + b - 1e-4) {
+    const k = a / (a + b) * d;
+    return [J[0] + u[0] * k, J[1] + u[1] * k, J[2] + u[2] * k];
+  }
+  const along = (a * a - b * b + d * d) / (2 * d), h = Math.sqrt(Math.max(0, a * a - along * along));
+  const dot = bend[0] * u[0] + bend[1] * u[1] + bend[2] * u[2];
+  let n = [bend[0] - dot * u[0], bend[1] - dot * u[1], bend[2] - dot * u[2]];
+  const nl = len(n);
+  n = nl < 1e-6 ? [0, 0, 1] : [n[0] / nl, n[1] / nl, n[2] / nl];
+  return [J[0] + u[0] * along + n[0] * h, J[1] + u[1] * along + n[1] * h, J[2] + u[2] * along + n[2] * h];
+}
 class Renderer {
   constructor(ctx) {
     this.ctx = ctx;
     this.bg = null;
     this.bgWall = null;
+    this.bgYaw = 0;
+    this.zBody = 0.35;
+    /** 最近一次畫的手腳末端和軀幹中間在畫面上的位置（公尺，畫面座標）——點選手腳時用 */
+    this.ends = { lh: { x: 0, y: 0 }, rh: { x: 0, y: 0 }, lf: { x: 0, y: 0 }, rf: { x: 0, y: 0 } };
+    this.torso = { x: 0, y: 0 };
   }
   rect(g, x, y, w, h, col) {
     g.fillStyle = col;
@@ -77,6 +99,29 @@ class Renderer {
     for (let y = -r; y <= r; y++) {
       const half = Math.floor(Math.sqrt(r * r + r * 0.6 - y * y));
       g.fillRect(cx - half, cy + y, half * 2 + 1, 1);
+    }
+  }
+  /** 填滿一個凸多邊形（一列一列填，邊緣保持像素清楚） */
+  poly(g, pts, col) {
+    g.fillStyle = col;
+    let y0 = Infinity, y1 = -Infinity;
+    for (const p of pts) {
+      y0 = Math.min(y0, p[1]);
+      y1 = Math.max(y1, p[1]);
+    }
+    y0 = Math.max(-2e3, Math.floor(y0));
+    y1 = Math.min(4e3, Math.ceil(y1));
+    for (let y = y0; y <= y1; y++) {
+      let xl = Infinity, xr = -Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        if (a[1] <= y && b[1] >= y || b[1] <= y && a[1] >= y) {
+          const x = a[1] === b[1] ? a[0] : a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+          xl = Math.min(xl, x, a[1] === b[1] ? b[0] : x);
+          xr = Math.max(xr, x, a[1] === b[1] ? b[0] : x);
+        }
+      }
+      if (xr >= xl) g.fillRect(Math.round(xl), y, Math.max(1, Math.round(xr) - Math.round(xl)), 1);
     }
   }
   sprite(g, rows, cx, cy, pal) {
@@ -116,51 +161,57 @@ class Renderer {
     return { w: r[0].length, h: r.length };
   }
   /**
-   * 整面牆的底圖（牆面 + 岩點），只在換牆時重畫。牆有傾斜時照透視畫成梯形（SPEC 第 20 節）。
-   * 回傳的圖涵蓋畫面座標 x0～x1、0～top（公尺）。
+   * 整面牆的底圖（牆面 + 岩點）。換牆或視角變了才重畫。
+   * 回傳的圖左上角在畫面座標 (x0, top)。
    */
-  wallImage(wall) {
-    const fb = flatBounds(wall);
-    if (this.bg && this.bgWall === wall) return { cv: this.bg, x0: fb.x0, top: fb.top };
-    const W = Math.ceil((fb.x1 - fb.x0) * PPM) + 2, H = Math.ceil(fb.top * PPM) + 1;
-    const cv = document.createElement("canvas");
+  wallImage(wall, yaw) {
+    const fb = flatBounds(wall, yaw), pad = 0.3, x0 = fb.x0 - pad, top = fb.top + pad;
+    if (this.bg && this.bgWall === wall && this.bgYaw === yaw) return { cv: this.bg, x0, top };
+    const W = Math.ceil((fb.x1 - fb.x0 + pad * 2) * PPM), H = Math.ceil((fb.top - fb.y0 + pad * 2) * PPM);
+    const cv = this.bg && this.bg.width === W && this.bg.height === H ? this.bg : document.createElement("canvas");
     cv.width = W;
     cv.height = H;
     const g = cv.getContext("2d");
-    const X = (x) => Math.round((x - fb.x0) * PPM), Y = (y) => H - Math.round(y * PPM);
-    const P = (x, y) => {
-      const f = project(wall, { x, y });
-      return [X(f.x), Y(f.y)];
+    const P = (x, y, z = 0) => {
+      const f = project(wall, { x, y }, z, yaw);
+      return [Math.round((f.x - x0) * PPM), Math.round((top - f.y) * PPM)];
     };
-    const a = wall.angle;
+    const a = wall.angle, Wd = wall.width, Ht = wall.height;
     const tone = a < 0 ? ["#d9c7a3", "#c9b48c", "#b39c74", "#bfa880"] : a === 0 ? [C.wall, C.wallDark, C.seam, C.nut] : a <= 20 ? ["#bda67f", "#ad966d", "#98825c", "#a38c64"] : ["#a8916b", "#98815b", "#836e4c", "#8e7854"];
-    const stepY = 1 / PPM / 2;
-    for (let y = 0; y <= wall.height; y += stepY) {
-      const [xl, yy] = P(0, y), [xr] = P(wall.width, y);
-      this.rect(g, xl, yy, xr - xl, 1, tone[0]);
-    }
+    const edgeX = yaw > 0.02 ? Wd : yaw < -0.02 ? 0 : -1;
+    if (edgeX >= 0) this.poly(g, [P(edgeX, 0), P(edgeX, Ht), P(edgeX, Ht, -WALL_THICK), P(edgeX, 0, -WALL_THICK)], C.wallSide);
+    this.poly(g, [P(0, 0), P(Wd, 0), P(Wd, Ht), P(0, Ht)], tone[0]);
     const panel = 1.25;
-    for (let x = 0; x <= wall.width + 1e-6; x += panel) {
-      const [x0, y0] = P(x, 0), [x1, y1] = P(x, wall.height);
-      this.line(g, x0, y0 - 1, x1, y1, 1, tone[2]);
-      this.line(g, x0 + 1, y0 - 1, x1 + 1, y1, 1, tone[1]);
+    for (let x = 0; x <= Wd + 1e-6; x += panel) {
+      const [ax, ay] = P(x, 0), [bx, by] = P(x, Ht);
+      this.line(g, ax, ay, bx, by, 1, tone[2]);
     }
-    for (let y = wall.height - panel; y > 0; y -= panel) {
-      const [xl, yy] = P(0, y), [xr] = P(wall.width, y);
-      this.rect(g, xl, yy, xr - xl, 1, tone[2]);
+    for (let y = Ht - panel; y > 0; y -= panel) {
+      const [ax, ay] = P(0, y), [bx, by] = P(Wd, y);
+      this.line(g, ax, ay, bx, by, 1, tone[2]);
     }
-    for (let y = 0.125; y < wall.height; y += 0.25) for (let x = 0.125; x < wall.width; x += 0.25) {
+    for (let y = 0.125; y < Ht; y += 0.25) for (let x = 0.125; x < Wd; x += 0.25) {
       const [px, py] = P(x, y);
       this.rect(g, px, py, 1, 1, tone[3]);
     }
     {
-      const [x0, y0] = P(0, 0), [x1, y1] = P(0, wall.height), [x2, y2] = P(wall.width, 0), [x3, y3] = P(wall.width, wall.height);
-      this.line(g, x0 - 1, y0 - 1, x1 - 1, y1, 2, "#1a1d27");
-      this.line(g, x2, y2 - 1, x3, y3, 2, "#1a1d27");
+      const [ax, ay] = P(0, 0), [bx, by] = P(0, Ht), [cx, cy] = P(Wd, 0), [dx, dy] = P(Wd, Ht);
+      this.line(g, ax, ay, bx, by, 1, "#1a1d27");
+      this.line(g, cx, cy, dx, dy, 1, "#1a1d27");
+      this.line(g, bx, by, dx, dy, 1, "#1a1d27");
     }
     const pal = PALETTES[(wall.color ?? 0) % PALETTES.length];
+    const sideOn = Math.abs(yaw) > 1;
     for (const hd of wall.holds) {
-      const [x, y] = P(hd.x, hd.y), b = this.box(hd);
+      const [x, y] = P(hd.x, hd.y, sideOn ? HOLD_Z : 0), b = this.box(hd);
+      if (sideOn) {
+        const big = hd.type !== "foot";
+        this.rect(g, x - 1, y - 1, big ? 4 : 3, big ? 3 : 2, pal.k);
+        this.rect(g, x, y - 1, big ? 2 : 1, big ? 2 : 1, pal.a);
+        if (hd.top) this.rect(g, x - 2, y - 5, 6, 2, "#d22b2b");
+        if (hd.start) this.rect(g, x - 2, y + 3, 5, 1, "#fff");
+        continue;
+      }
       this.sprite(g, this.rows(hd), x, y, pal);
       if (hd.start) {
         const tx = x + Math.ceil(b.w / 2) + 1, ty = y + Math.floor(b.h / 2);
@@ -177,30 +228,32 @@ class Renderer {
     }
     this.bg = cv;
     this.bgWall = wall;
-    return { cv, x0: fb.x0, top: fb.top };
+    this.bgYaw = yaw;
+    return { cv, x0, top };
   }
   pumpColor(p) {
     const t = Math.min(1, p / 100), mix = (a, b) => Math.round(a + (b - a) * t);
     return `rgb(${mix(239, 216)},${mix(193, 42)},${mix(154, 42)})`;
   }
-  draw(s, v, t, bodyGrab, showForces = false) {
+  draw(s, v, t, o = {}) {
     const g = this.ctx, bw = g.canvas.width, bh = g.canvas.height, wall = s.wall;
+    const yaw = Math.round((o.yaw ?? 0) * 200) / 200, overlay = o.overlay !== false;
     const px = (x) => Math.round((x - v.x0) * PPM), py = (y) => bh - Math.round((y - v.y0) * PPM);
-    const P = (p) => {
-      const f = project(wall, p);
+    const F = (p) => project(wall, { x: p[0], y: p[1] }, p[2], yaw);
+    const P3 = (p) => {
+      const f = F(p);
       return [px(f.x), py(f.y)];
     };
-    {
-      this.rect(g, 0, 0, bw, bh, C.gym);
-      for (let x = (-Math.round(v.x0 * PPM) % 24 + 24) % 24; x < bw; x += 24) this.rect(g, x, 0, 1, bh, C.gymLine);
-    }
-    const img = this.wallImage(wall);
-    g.drawImage(img.cv, px(img.x0), py(img.top) - 1);
-    const gy = py(0);
-    if (gy < bh) {
-      this.rect(g, 0, gy, bw, bh - gy, C.mat);
-      this.rect(g, 0, gy, bw, 2, C.matTop);
-    }
+    const P = (p, z = 0) => P3([p.x, p.y, z]);
+    this.rect(g, 0, 0, bw, bh, C.gym);
+    for (let x = (-Math.round(v.x0 * PPM) % 24 + 24) % 24; x < bw; x += 24) this.rect(g, x, 0, 1, bh, C.gymLine);
+    const floor = [-9, 9].flatMap((X) => [-3, 9].map((D) => {
+      const f = projectWorld(wall, X, 0, D, yaw);
+      return [px(f.x), py(f.y)];
+    }));
+    this.poly(g, [floor[0], floor[1], floor[3], floor[2]], C.mat);
+    const img = this.wallImage(wall, yaw);
+    g.drawImage(img.cv, px(img.x0), py(img.top));
     const outline = (h, col, pad) => {
       const b = this.box(h), [hx0, hy0] = P(h), x = hx0 - Math.floor(b.w / 2) - pad, y = hy0 - Math.floor(b.h / 2) - pad, w = b.w + pad * 2, hh = b.h + pad * 2;
       g.fillStyle = col;
@@ -209,52 +262,88 @@ class Renderer {
       g.fillRect(x, y, 1, hh);
       g.fillRect(x + w - 1, y, 1, hh);
     };
-    if (s.drag) {
+    if (s.drag && overlay) {
       const limb = s.drag.limb;
       for (const hd of reachableHolds(s, limb)) outline(hd, "#ffffff", 2);
       const near = nearestHold(s, limb, s.drag.target);
       if (near) outline(near, canReach(s, limb, { x: near.x + limbSide(limb) * 0.03, y: near.y }) ? "#37e0ff" : "#ff4040", 3);
       if (isHand(limb) && s.phase === "climb") {
-        const z = shakeZone(s, limb), [zx, zy] = P(z), r = Math.round(SHAKE_R * PPM * zoomAt(wall, z.y));
-        const inside = Math.hypot(s.drag.target.x - z.x, s.drag.target.y - z.y) <= SHAKE_R;
+        const z = shakeZone(s, limb), inside = Math.hypot(s.drag.target.x - z.x, s.drag.target.y - z.y) <= SHAKE_R;
         g.fillStyle = inside ? "#37e0ff" : "#ffffff";
         for (let a = 0; a < 24; a += inside ? 1 : 2) {
-          const an = a / 24 * Math.PI * 2 + t * 1.5;
-          g.fillRect(Math.round(zx + Math.cos(an) * r), Math.round(zy + Math.sin(an) * r), 1, 1);
+          const an = a / 24 * Math.PI * 2 + t * 1.5, [rx, ry] = P({ x: z.x + Math.cos(an) * SHAKE_R, y: z.y + Math.sin(an) * SHAKE_R }, 0.02);
+          g.fillRect(rx, ry, 1, 1);
         }
       }
     }
+    const falling = s.phase === "falling" || s.phase === "fall";
+    const zTarget = falling ? Math.min(1.1, 0.5 + s.fallT * 0.7) : s.phase === "climb" && s.st ? s.st.zc : 0.35;
+    this.zBody += (zTarget - this.zBody) * 0.12;
+    const zB = this.zBody, lying = falling ? lieK(s) : 0;
+    const j = bodyJoints(s);
+    const th = wall.angle * Math.PI / 180, ct = Math.cos(th), st = Math.sin(th);
+    const toWallCoords = (x, H, D) => [x, H * ct + D * st, D * ct - H * st];
+    const blend = falling ? Math.min(1, s.fallT / 0.25) : 0, fallD = s.fallFromY * st + zB;
+    const W = (p, z) => {
+      if (!blend) return [p.x, p.y, z];
+      const w = toWallCoords(p.x, p.y, fallD + (z - zB));
+      return [p.x, p.y + (w[1] - p.y) * blend, z + (w[2] - z) * blend];
+    };
+    const J = (p, dz = 0) => W(p, zB + dz);
+    const endZ = (l) => {
+      if (falling) return zB;
+      if (s.drag && s.drag.limb === l) return HOLD_Z;
+      const k = s.contacts[l].kind;
+      return k === "hold" ? HOLD_Z : k === "wall" ? 0 : zB;
+    };
+    const E = (l) => {
+      const e = limbEnd(s, l, t);
+      if (!falling && s.contacts[l].kind === "ground" && !(s.drag && s.drag.limb === l)) return toWallCoords(e.x, 0, zB);
+      return W(e, endZ(l));
+    };
     const jit = s.phase === "climb" && s.unstable > 0 ? Math.round(Math.sin(t * 70) * (1 + s.unstable / GRACE)) : 0;
-    const j0 = bodyJoints(s), sh = (p) => ({ x: p.x + jit / PPM, y: p.y });
-    const j = { ...j0, lh: sh(j0.lh), rh: sh(j0.rh), lf: sh(j0.lf), rf: sh(j0.rf), neck: sh(j0.neck), head: sh(j0.head) }, gy0 = gy - 1;
-    const pelvis = sh(s.pelvis);
-    const ends = { lh: limbEnd(s, "lh", t), rh: limbEnd(s, "rh", t), lf: limbEnd(s, "lf", t), rf: limbEnd(s, "rf", t) };
+    const B3 = (p) => {
+      const q = P3(p);
+      return [q[0] + jit, q[1]];
+    };
+    const gyAt = (p) => {
+      const f = projectWorld(wall, p[0] - wall.width / 2, 0, p[1] * st + p[2] * ct, yaw);
+      return py(f.y) - 1;
+    };
     const onWall = (l) => s.contacts[l].kind === "wall" && !(s.drag && s.drag.limb === l);
     for (const l of ["lf", "rf"]) {
-      const k = twoBone(j[l], ends[l], 0.43, 0.42, limbSide(l));
-      const [ax, ay] = P(j[l]), [mx, my] = P(k.mid), [ex, ey] = P(k.end);
-      this.line(g, ax, ay, mx, Math.min(my, gy0), 3, C.shorts);
-      this.line(g, mx, Math.min(my, gy0), ex, Math.min(ey, gy0), 2, C.skin);
-      this.rect(g, ex - 1, Math.min(ey, gy0) - 1, 3, 2, C.shoe);
-      if (onWall(l)) this.rect(g, ex - 2, ey + 1, 5, 1, "#8a7650");
+      const hip = J(j[l]), end = E(l), sd = limbSide(l);
+      const dx = end[0] - hip[0], dy = end[1] - hip[1], d2 = Math.hypot(dx, dy) || 1e-6;
+      const knee = ik3(hip, end, 0.43, 0.42, [-dy / d2 * sd, dx / d2 * sd, lying ? 0.2 : 1.1]);
+      const [ax, ay] = B3(hip), [mx, my] = B3(knee), [ex, ey] = P3(end), gl = gyAt(end);
+      this.line(g, ax, ay, mx, Math.min(my, gl), 3, C.shorts);
+      this.line(g, mx, Math.min(my, gl), ex, Math.min(ey, gl), 2, C.skin);
+      this.rect(g, ex - 1, Math.min(ey, gl) - 1, 3, 2, C.shoe);
+      if (onWall(l) && overlay) this.rect(g, ex - 2, ey + 1, 5, 1, "#8a7650");
+      this.ends[l] = F(end);
     }
-    const [plx, ply] = P(j.lf), [prx, pry] = P(j.rf), [slx, sly] = P(j.lh), [srx, sry] = P(j.rh), [bx, by] = P(pelvis), [nx, ny] = P(j.neck);
+    const pel = J(s.pelvis), neck = J(j.neck, -0.04);
+    const [plx, ply] = B3(J(j.lf)), [prx, pry] = B3(J(j.rf)), [slx, sly] = B3(J(j.lh, -0.04)), [srx, sry] = B3(J(j.rh, -0.04)), [bx, by] = B3(pel), [nx, ny] = B3(neck);
     this.line(g, bx, by, nx, ny, 5, C.shirt);
     this.line(g, slx, sly, srx, sry, 3, C.shirt);
     this.line(g, plx, ply, prx, pry, 4, C.shorts);
     for (const l of ["lh", "rh"]) {
-      const k = twoBone(j[l], ends[l], 0.32, 0.35, -limbSide(l));
-      const [ax, ay] = P(j[l]), [mx, my] = P(k.mid), [ex, ey] = P(k.end);
+      const sh = J(j[l], -0.04), end = E(l), sd = limbSide(l);
+      const dx = end[0] - sh[0], dy = end[1] - sh[1], d2 = Math.hypot(dx, dy) || 1e-6;
+      const elbow = ik3(sh, end, 0.32, 0.35, [-dy / d2 * -sd, dx / d2 * -sd, 0.8]);
+      const [ax, ay] = B3(sh), [mx, my] = B3(elbow), [ex, ey] = P3(end);
       this.line(g, ax, ay, mx, my, 2, C.skin);
       this.line(g, mx, my, ex, ey, 2, this.pumpColor(s.pump[l]));
       this.rect(g, ex - 1, ey - 1, 2, 2, C.chalk);
-      if (onWall(l)) for (const [ox, oy] of [[-2, -2], [1, -2], [-2, 1], [1, 1]]) this.rect(g, ex + ox, ey + oy, 1, 1, C.chalk);
+      if (onWall(l) && overlay) for (const [ox, oy] of [[-2, -2], [1, -2], [-2, 1], [1, 1]]) this.rect(g, ex + ox, ey + oy, 1, 1, C.chalk);
+      this.ends[l] = F(end);
     }
-    const [hx, hy] = P(j.head);
+    const [hx, hy] = B3(J(j.head, -0.04));
     this.rect(g, nx - 1, ny - 2, 2, 3, C.skin);
     this.disc(g, hx, hy, 4, C.hair);
-    if (s.mode === "manual" && (s.phase === "pre" || s.phase === "climb")) {
-      const cx = Math.round((bx + nx) / 2), cy = Math.round((by + ny) / 2), col = bodyGrab ? "#37e0ff" : "#ffffff";
+    this.torso = F([(s.pelvis.x + j.neck.x) / 2, (s.pelvis.y + j.neck.y) / 2, zB]);
+    if (overlay && s.mode === "manual" && (s.phase === "pre" || s.phase === "climb")) {
+      const cx = Math.round((bx + nx) / 2), cy = Math.round((by + ny) / 2), col = o.bodyGrab ? "#37e0ff" : "#ffffff";
       this.rect(g, cx - 3, cy, 7, 1, col);
       this.rect(g, cx, cy - 3, 1, 7, col);
     }
@@ -263,37 +352,33 @@ class Renderer {
       const k = age / 0.5;
       g.fillStyle = k < 0.6 ? "#ffffff" : "#c9d6e6";
       for (let i = 0; i < n; i++) {
-        const sd = i % 2 ? 1 : -1, sp = 0.25 + i * 0.37 % 0.5;
-        g.fillRect(px(cx + sd * (spread + sp * k)), gy - 1 - Math.round(Math.sin(k * Math.PI) * (2 + i % 4 * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1);
+        const sd = i % 2 ? 1 : -1, sp = 0.25 + i * 0.37 % 0.5, q = W({ x: cx + sd * (spread + sp * k), y: 0 }, zB), [qx] = P3(q);
+        g.fillRect(qx, gyAt(q) - Math.round(Math.sin(k * Math.PI) * (2 + i % 4 * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1);
       }
     };
     if (s.landT >= 0) {
       dust(s.landT, s.landX, 0.2, 10);
       dust(s.landT - CROUCH_T - TOPPLE_T * 0.85, (s.pelvis.x + j.neck.x) / 2, 0.35, 16);
     }
-    if (showForces && s.st && s.phase === "climb") {
+    if (o.showForces && s.st && s.phase === "climb") {
       for (const l of ["lh", "rh", "lf", "rf"]) {
         const f = s.st.force[l], e = s.st.effort[l];
         if (!f || e === void 0 || s.drag && s.drag.limb === l) continue;
-        const col = e > 0.75 ? "#ff4040" : e > 0.4 ? "#ffb020" : "#4fe08a", [ex, ey] = P(ends[l]);
-        this.line(g, ex, ey, Math.round(ex + f[0] * 30), Math.round(ey - f[1] * 30), 1, col);
-        const r = Math.min(4, Math.round(Math.abs(f[2]) * 8));
-        if (r > 0) {
-          this.disc(g, ex, ey, r, col);
-          if (f[2] >= 0) this.disc(g, ex, ey, Math.max(0, r - 1), "#1b1f2a");
-        }
+        const col = e > 0.75 ? "#ff4040" : e > 0.4 ? "#ffb020" : "#4fe08a", end = E(l), [ex, ey] = P3(end), [tx, ty] = P3([end[0] + f[0] * 0.6, end[1] + f[1] * 0.6, end[2] + f[2] * 0.6]);
+        this.line(g, ex, ey, tx, ty, 1, col);
+        this.rect(g, tx - 1, ty - 1, 3, 3, col);
       }
-      const [cx, cy] = P({ x: pelvis.x, y: pelvis.y + 0.15 });
+      const [cx, cy] = P3([s.pelvis.x, s.pelvis.y + 0.15, s.st.zc]);
       this.rect(g, cx - 1, cy - 1, 3, 3, s.st.ok ? "#ffffff" : "#ff4040");
     }
-    if (s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) {
+    if (overlay && s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) {
       const [tx, ty] = P(s.drag.target);
       for (let i = -2; i <= 2; i++) {
         this.rect(g, tx + i, ty + i, 1, 1, "#ff4040");
         this.rect(g, tx + i, ty - i, 1, 1, "#ff4040");
       }
     }
-    {
+    if (overlay) {
       const lean = Math.tan(wall.angle * Math.PI / 180);
       this.rect(g, 2, 2, 21, 23, "#1b1f2a");
       this.rect(g, 3, 21, 19, 2, C.mat);
@@ -305,6 +390,7 @@ class Renderer {
 }
 export {
   GROUND_M,
+  HOLD_Z,
   PALETTES,
   PPM,
   Renderer

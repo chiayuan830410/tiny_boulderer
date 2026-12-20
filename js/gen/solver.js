@@ -1,5 +1,5 @@
-import { autoPelvis, autoTarget } from "../core/body.js?v=170082cc3e";
-import { attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=170082cc3e";
+import { autoPelvis, autoTarget } from "../core/body.js?v=f97cae0782";
+import { attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=f97cae0782";
 const L = ["lh", "rh", "lf", "rf"];
 function poseEval(s, ids) {
   L.forEach((l, i) => {

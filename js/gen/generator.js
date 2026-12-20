@@ -1,4 +1,4 @@
-import { Rng } from "./rng.js?v=170082cc3e";
+import { Rng } from "./rng.js?v=f97cae0782";
 const GEN_VERSION = 1;
 const WALL_W = 4, WALL_H = 4.5;
 const lerp = (a, b, t) => a + (b - a) * t;

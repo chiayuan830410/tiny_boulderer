@@ -47,6 +47,7 @@ export interface State {
   goalKey: string;
   stKey: string;
   slipT: number;       // 上次有手腳從牆面滑掉是幾秒前（給畫面提示用）
+  fallFromY: number;   // 從牆上多高的地方掉下來（給畫面算離牆多遠用）
   fallT: number;   // 掉落動畫播了幾秒
   fallVy: number;  // 掉落速度（公尺／秒）
   landT: number;   // 落地後過了幾秒；還沒落地是 -1
@@ -61,7 +62,7 @@ export function newState(wall: Wall, mode: Mode = 'auto', attempts = 0): State {
     contacts: { lh: { kind: 'free' }, rh: { kind: 'free' }, lf: { kind: 'ground', x: cx - 0.15 }, rf: { kind: 'ground', x: cx + 0.15 } },
     pelvis: { x: cx, y: 0.82 }, drag: null,
     pump: { lh: 0, rh: 0 }, stamina: 100, time: 0, topTimer: 0, attempts, moves: 0, fallReason: '',
-    st: null, unstable: 0, goal: { x: cx, y: 0.82 }, goalOk: true, goalKey: '', stKey: '', slipT: 9, fallT: 0, fallVy: 0, landT: -1, landX: 0, fallDir: 1,
+    st: null, unstable: 0, goal: { x: cx, y: 0.82 }, goalOk: true, goalKey: '', stKey: '', slipT: 9, fallFromY: 0, fallT: 0, fallVy: 0, landT: -1, landX: 0, fallDir: 1,
   };
   s.pelvis = autoPelvis(attached(s)).p;
   return s;
@@ -271,7 +272,7 @@ function fall(s: State, reason: string): void {
   s.fallReason = reason;
   s.drag = null;
   for (const l of LIMBS) s.contacts[l] = { kind: 'free' };
-  s.fallT = 0; s.fallVy = 0; s.landT = -1;
+  s.fallT = 0; s.fallVy = 0; s.landT = -1; s.fallFromY = s.pelvis.y;
   s.fallDir = s.pelvis.x < s.wall.width / 2 ? 1 : -1; // 往牆面比較寬的那一側倒
 }
 

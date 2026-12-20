@@ -23,7 +23,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME || '/
 const errors = [];
 
 async function open(name, viewport, touch, url = URL0) {
-  const ctx = await browser.newContext({ viewport, hasTouch: touch, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'] });
+  const ctx = await browser.newContext({ viewport, hasTouch: touch, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write', 'accelerometer', 'gyroscope', 'magnetometer'] });
   const pg = await ctx.newPage();
   pg.on('pageerror', e => errors.push(name + ': ' + e));
   pg.on('response', r => { if (r.status() >= 400 && !r.url().includes('favicon')) errors.push(name + ': ' + r.status() + ' ' + r.url()); });
@@ -35,7 +35,8 @@ const T = pg => pg.evaluate(() => ({ phase: __tb.s.phase, attempts: __tb.s.attem
 // 世界座標 → 螢幕座標（鏡頭會動，所以每次都重新算）
 const screen = (pg, x, y) => pg.evaluate(([x, y]) => { const p = __tb.toScreen({ x, y }); return [p.x, p.y]; }, [x, y]);
 const limbPos = (pg, limb) => pg.evaluate(l => { const s = __tb.s, c = s.contacts[l]; if (c.kind === 'hold') { const h = s.wall.holds[c.id]; return [h.x + (l[0] === 'l' ? -0.03 : 0.03), h.y]; } if (c.kind === 'ground') return [c.x, 0]; if (c.kind === 'wall') return [c.x, c.y]; const sx = l === 'lh' ? -1 : 1; return [s.pelvis.x + sx * 0.28, s.pelvis.y - 0.1]; }, limb);
-async function grab(pg, limb) { await pg.waitForTimeout(260); const p = await limbPos(pg, limb), [x, y] = await screen(pg, p[0], p[1]); await pg.mouse.move(x, y); await pg.mouse.down(); }
+const limbXY = (pg, limb) => pg.evaluate(l => { const p = __tb.limbScreen(l); return [p.x, p.y]; }, limb); // 手腳末端現在畫在螢幕上的哪裡
+async function grab(pg, limb) { await pg.waitForTimeout(260); const [x, y] = await limbXY(pg, limb); await pg.mouse.move(x, y); await pg.mouse.down(); }
 async function drop(pg, x, y) { for (let i = 0; i < 3; i++) { const [sx, sy] = await screen(pg, x, y); await pg.mouse.move(sx, sy, { steps: 3 }); await pg.waitForTimeout(70); } await pg.mouse.up(); }
 async function move(pg, [limb, id]) { await grab(pg, limb); const h = await pg.evaluate(i => { const h = __tb.s.wall.holds[i]; return [h.x, h.y]; }, id); await drop(pg, h[0], h[1]); }
 async function climb(pg, route) { for (const m of route.start) await move(pg, m); for (const m of route.moves) { await move(pg, m); if ((await T(pg)).phase !== 'climb') break; } }
@@ -48,7 +49,7 @@ try {
   await pg.screenshot({ path: OUT + '/tb_0_menu.png' });
   await pg.click('#btnPractice');
   check('練習牆：起攀前', (await T(pg)).phase === 'pre' && (await T(pg)).kind === 'practice');
-  check('畫布鋪滿整個可用範圍，沒有黑邊', await pg.evaluate(() => { const c = document.querySelector('#cv').getBoundingClientRect(), s = document.querySelector('#stage').getBoundingClientRect(); return c.width >= s.width && c.height >= s.height && c.left <= s.left && c.top <= s.top; }));
+  check('電腦：左邊主畫面加右邊側面圖，合起來鋪滿，沒有黑邊', await pg.evaluate(() => { const c = document.querySelector('#cv').getBoundingClientRect(), c2 = document.querySelector('#cv2').getBoundingClientRect(), s = document.querySelector('#stage').getBoundingClientRect(); return __tb.sideOn && c2.width > 100 && c.width + c2.width >= s.width - 4 && c.height >= s.height && c2.height >= s.height && c.left <= s.left; }));
   await move(pg, practice.start[2]); await pg.waitForTimeout(150);
   check('手還沒抓起攀點時，腳踩不上去，並提示順序', await pg.evaluate(() => __tb.s.contacts.lf.kind === 'ground' && document.querySelector('#hint').textContent.includes('先用手')));
   for (const m of practice.start) await move(pg, m);
@@ -84,7 +85,7 @@ try {
   await pg.click('#btnForce');
   for (const m of practice.start) await move(pg, m);
   await pg.waitForTimeout(600);
-  check('外傾 35° 起攀後有算出每個支點的力', await pg.evaluate(() => __tb.s.phase === 'climb' && __tb.s.st && __tb.s.st.ok && __tb.s.st.effort.lh > 0.05));
+  check('外傾 35° 起攀後有算出每個支點的力', await pg.evaluate(() => __tb.s.phase === 'climb' && __tb.s.st && __tb.s.st.ok && __tb.s.st.effort.lh > 0.05), await pg.evaluate(() => JSON.stringify([__tb.s.phase, __tb.s.contacts, __tb.s.st && __tb.s.st.effort])));
   await pg.screenshot({ path: OUT + '/tb_3_forces35.png' });
   await pg.click('#btnForce');
   // 透視：外傾 35° 牆頂比牆底寬；點畫面上的岩點位置，反算回來要是同一顆
@@ -140,13 +141,24 @@ try {
   check('手機上也能起攀', (await T(ph)).phase === 'climb');
   // 用手指拖：旁邊出現放大鏡
   const touch = (type, x, y) => ph.evaluate(([type, x, y]) => document.querySelector('#cv').dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 7, clientX: x, clientY: y, bubbles: true })), [type, x, y]);
-  { const p = await limbPos(ph, 'rh'), [x, y] = await screen(ph, p[0], p[1]); await touch('pointerdown', x, y); const [x2, y2] = await screen(ph, 2.5, 2.33); await touch('pointermove', x2, y2); await ph.waitForTimeout(300); }
-  check('手指拖手腳時出現放大鏡', await ph.evaluate(() => !!__tb.s.drag && !document.querySelector('#loupe').classList.contains('hidden') && document.querySelector('#loupe').width > 8));
+  { const [x, y] = await limbXY(ph, 'rh'); await touch('pointerdown', x, y); const [x2, y2] = await screen(ph, 2.5, 2.33); await touch('pointermove', x2, y2); await ph.waitForTimeout(300); }
+  check('手指拖手腳時出現放大鏡：直徑 264、放大 2 倍', await ph.evaluate(() => { const l = document.querySelector('#loupe'); return !!__tb.s.drag && !l.classList.contains('hidden') && l.offsetWidth === 264 && Math.abs(l.clientWidth / l.width / __tb.scale - 2) < 0.15; }), await ph.evaluate(() => { const l = document.querySelector('#loupe'); return JSON.stringify([l.clientWidth, l.width, __tb.scale]); }));
   await ph.screenshot({ path: OUT + '/tb_9_phone_loupe.png' });
   for (let i = 0; i < 4; i++) { const [x2, y2] = await screen(ph, 2.5, 2.35); await touch('pointermove', x2, y2); await ph.waitForTimeout(80); }
   { const [x2, y2] = await screen(ph, 2.5, 2.35); await touch('pointermove', x2, y2); await touch('pointerup', x2, y2); await ph.waitForTimeout(150); }
   check('放開後放大鏡消失', await ph.evaluate(() => document.querySelector('#loupe').classList.contains('hidden') && !__tb.s.drag));
   await ph.evaluate(() => { __tb.s.contacts.rh = { kind: 'hold', id: 1 }; });
+  // 陀螺儀視角：模擬手機往右傾斜
+  check('手機沒有側面圖，有「視角」鈕', await ph.evaluate(() => !__tb.sideOn && !document.querySelector('#btnView').classList.contains('hidden')));
+  await ph.tap('#btnView'); await ph.waitForTimeout(400);
+  const tilt = g => ph.evaluate(g => window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta: 45, gamma: g })), g);
+  await tilt(2); await tilt(26); await ph.waitForTimeout(500);
+  check('傾斜手機後視角轉過去', await ph.evaluate(() => __tb.yaw > 0.5 && __tb.yaw < 0.7), await ph.evaluate(() => JSON.stringify([__tb.yaw, document.querySelector('#btnView').className, document.querySelector('#hint').textContent])));
+  await ph.screenshot({ path: OUT + '/tb_9b_phone_yaw.png' });
+  await move(ph, ['rf', practice.start[2][1]]);
+  check('轉了視角還是點得到：右腳拖到另一顆起攀腳點', await ph.evaluate(id => __tb.s.contacts.rf.kind === 'hold' && __tb.s.contacts.rf.id === id, practice.start[2][1]), JSON.stringify(await ph.evaluate(() => __tb.s.contacts.rf)));
+  await ph.tap('#btnView'); await ph.waitForTimeout(500);
+  check('再按一次視角回到正面', await ph.evaluate(() => __tb.yaw === 0));
   await ph.evaluate(() => { __tb.s.pump.lh = 99.9; __tb.s.pump.rh = 99.9; __tb.s.contacts.lf = { kind: 'free' }; __tb.s.contacts.rf = { kind: 'free' }; });
   await ph.waitForFunction(() => __tb.s.phase === 'fall', null, { timeout: 9000 }).catch(() => {});
   check('pump 爆了雙手脫手 → 掉落、遊戲結束', (await T(ph)).phase === 'fall');

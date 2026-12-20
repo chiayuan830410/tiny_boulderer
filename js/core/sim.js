@@ -1,6 +1,6 @@
-import { LIMBS, isHand } from "./types.js?v=170082cc3e";
-import { ARM, LEG, autoPelvis, autoTarget, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=170082cc3e";
-import { COM_UP, solveStatics } from "./statics.js?v=170082cc3e";
+import { LIMBS, isHand } from "./types.js?v=f97cae0782";
+import { ARM, LEG, autoPelvis, autoTarget, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=f97cae0782";
+import { COM_UP, solveStatics } from "./statics.js?v=f97cae0782";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;
@@ -38,6 +38,7 @@ function newState(wall, mode = "auto", attempts = 0) {
     goalKey: "",
     stKey: "",
     slipT: 9,
+    fallFromY: 0,
     fallT: 0,
     fallVy: 0,
     landT: -1,
@@ -226,6 +227,7 @@ function fall(s, reason) {
   s.fallT = 0;
   s.fallVy = 0;
   s.landT = -1;
+  s.fallFromY = s.pelvis.y;
   s.fallDir = s.pelvis.x < s.wall.width / 2 ? 1 : -1;
 }
 function bail(s) {
