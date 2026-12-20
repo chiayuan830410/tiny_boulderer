@@ -1,15 +1,15 @@
-import { LIMBS } from "./core/types.js?v=1bfc380f50";
-import { dist } from "./core/body.js?v=1bfc380f50";
-import { ANGLES } from "./core/wall.js?v=1bfc380f50";
-import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step, armFatigue } from "./core/sim.js?v=1bfc380f50";
-import { LEVELS } from "./gen/levels.js?v=1bfc380f50";
-import { searchRoute } from "./gen/grade.js?v=1bfc380f50";
-import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=1bfc380f50";
-import { MAX_YAW, flatBounds, project, unproject } from "./render/persp.js?v=1bfc380f50";
-import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=1bfc380f50";
-import { FREE_LEVELS, better, load, store } from "./ui/storage.js?v=1bfc380f50";
-import { GEN_VERSION } from "./gen/generator.js?v=1bfc380f50";
-import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=1bfc380f50";
+import { LIMBS } from "./core/types.js?v=f974bbc9e6";
+import { dist } from "./core/body.js?v=f974bbc9e6";
+import { ANGLES } from "./core/wall.js?v=f974bbc9e6";
+import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, canPick, dragTo, endDrag, handOnHold, moveBody, newState, setMode, step, armFatigue } from "./core/sim.js?v=f974bbc9e6";
+import { LEVELS } from "./gen/levels.js?v=f974bbc9e6";
+import { searchRoute } from "./gen/grade.js?v=f974bbc9e6";
+import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=f974bbc9e6";
+import { MAX_YAW, flatBounds, project, unproject } from "./render/persp.js?v=f974bbc9e6";
+import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=f974bbc9e6";
+import { FREE_LEVELS, better, load, store } from "./ui/storage.js?v=f974bbc9e6";
+import { GEN_VERSION } from "./gen/generator.js?v=f974bbc9e6";
+import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=f974bbc9e6";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage"), loupe = $("loupe");
 const ctx = cv.getContext("2d"), lctx = loupe.getContext("2d");
@@ -388,10 +388,14 @@ function hud() {
     finish();
   }
 }
+let loupeCorner = -1;
 function drawLoupe() {
   const show = !!s.drag && touchDrag;
   loupe.classList.toggle("hidden", !show);
-  if (!show || !s.drag) return;
+  if (!show || !s.drag) {
+    loupeCorner = -1;
+    return;
+  }
   const size = loupe.clientWidth || 264, R = Math.max(12, Math.round(size / (scale * 2)));
   if (loupe.width !== R) {
     loupe.width = R;
@@ -410,6 +414,16 @@ function drawLoupe() {
     lctx.fillRect(c, c - d, 1, 1);
     lctx.fillRect(c, c + d, 1, 1);
   }
+  const r = stage.getBoundingClientRect(), half = loupe.offsetWidth / 2 + 8;
+  const far = (k) => Math.hypot((k & 1 ? r.right - half : r.left + half) - pointer.x, (k & 2 ? r.bottom - half : r.top + half) - pointer.y);
+  let best = loupeCorner;
+  for (let k = 0; k < 4; k++) if (far(k) > far(best) * (loupeCorner < 0 ? 1 : 1.1)) best = k;
+  if (best < 0) best = 0;
+  loupeCorner = best;
+  loupe.style.left = best & 1 ? "auto" : "8px";
+  loupe.style.right = best & 1 ? "8px" : "auto";
+  loupe.style.top = best & 2 ? "auto" : "8px";
+  loupe.style.bottom = best & 2 ? "8px" : "auto";
 }
 const STEP = 1 / 60;
 let last = performance.now(), acc = 0;
@@ -456,6 +470,8 @@ window.__tb = { get s() {
   return scale;
 }, get yaw() {
   return yaw;
+}, get pointer() {
+  return pointer;
 }, get yawTarget() {
   return yawTarget;
 }, get sideOn() {

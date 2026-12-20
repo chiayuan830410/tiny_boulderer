@@ -1,8 +1,8 @@
-import { LIMBS, isHand } from "./types.js?v=1bfc380f50";
-import { BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=1bfc380f50";
-import { HOLD_Z, solveStatics } from "./statics.js?v=1bfc380f50";
-import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=1bfc380f50";
-import { FATIGUE_K, MUSCLES, MUSCLE_NAME, muscleLoads, worstMuscle } from "./muscles.js?v=1bfc380f50";
+import { LIMBS, isHand } from "./types.js?v=f974bbc9e6";
+import { BODY_Z_MIN, LEG, autoPelvis, autoTarget, dist, leanOf, limbSide, planarReach, project, reachFrom, shoulderZ } from "./body.js?v=f974bbc9e6";
+import { HOLD_Z, solveStatics } from "./statics.js?v=f974bbc9e6";
+import { buildSkeleton, dist3, restEnd } from "./skeleton.js?v=f974bbc9e6";
+import { FATIGUE_K, MUSCLES, MUSCLE_NAME, muscleLoads, worstMuscle } from "./muscles.js?v=f974bbc9e6";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;

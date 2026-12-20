@@ -313,10 +313,11 @@ function hud(): void {
 }
 
 // ---------- 放大鏡：手機上手指會擋住要抓的點，所以在旁邊放大顯示拖曳的位置 ----------
+let loupeCorner = -1; // 放大鏡現在在哪個角落：0 左上、1 右上、2 左下、3 右下；-1 還沒出現
 function drawLoupe(): void {
   const show = !!s.drag && touchDrag;
   loupe.classList.toggle('hidden', !show);
-  if (!show || !s.drag) return;
+  if (!show || !s.drag) { loupeCorner = -1; return; }
   const size = loupe.clientWidth || 264, R = Math.max(12, Math.round(size / (scale * 2)));
   if (loupe.width !== R) { loupe.width = R; loupe.height = R; }
   lctx.imageSmoothingEnabled = false;
@@ -326,6 +327,15 @@ function drawLoupe(): void {
   const c = R >> 1;
   lctx.fillStyle = '#ffffff';
   for (const d of [3, 4]) { lctx.fillRect(c - d, c, 1, 1); lctx.fillRect(c + d, c, 1, 1); lctx.fillRect(c, c - d, 1, 1); lctx.fillRect(c, c + d, 1, 1); }
+  // 位置：四個角落裡離手指最遠的那個（SPEC 第 19 節）。新的角落要遠一成以上才換，免得在邊界上跳來跳去
+  const r = stage.getBoundingClientRect(), half = loupe.offsetWidth / 2 + 8;
+  const far = (k: number): number => Math.hypot((k & 1 ? r.right - half : r.left + half) - pointer.x, (k & 2 ? r.bottom - half : r.top + half) - pointer.y);
+  let best = loupeCorner;
+  for (let k = 0; k < 4; k++) if (far(k) > far(best) * (loupeCorner < 0 ? 1 : 1.1)) best = k;
+  if (best < 0) best = 0;
+  loupeCorner = best;
+  loupe.style.left = best & 1 ? 'auto' : '8px'; loupe.style.right = best & 1 ? '8px' : 'auto';
+  loupe.style.top = best & 2 ? 'auto' : '8px'; loupe.style.bottom = best & 2 ? '8px' : 'auto';
 }
 
 // ---------- 迴圈：規則用固定的 1/60 秒一步，畫面跟著螢幕更新 ----------
@@ -356,4 +366,4 @@ if (linked) { challenge = linked.challenge; startRoute(linked.route, true); } el
 requestAnimationFrame(frame);
 
 // 給測試用
-(window as unknown as { __tb: unknown }).__tb = { get s() { return s; }, get view() { return view; }, get route() { return route; }, get scale() { return scale; }, get yaw() { return yaw; }, get yawTarget() { return yawTarget; }, get sideOn() { return sideOn; }, save, startRoute, toScreen, limbScreen: (l: Limb) => flatToScreen(renderer.ends[l]) };
+(window as unknown as { __tb: unknown }).__tb = { get s() { return s; }, get view() { return view; }, get route() { return route; }, get scale() { return scale; }, get yaw() { return yaw; }, get pointer() { return pointer; }, get yawTarget() { return yawTarget; }, get sideOn() { return sideOn; }, save, startRoute, toScreen, limbScreen: (l: Limb) => flatToScreen(renderer.ends[l]) };

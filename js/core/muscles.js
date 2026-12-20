@@ -1,4 +1,4 @@
-import { MASS } from "./skeleton.js?v=1bfc380f50";
+import { MASS } from "./skeleton.js?v=f974bbc9e6";
 const MUSCLES = ["biL", "biR", "triL", "triR", "latL", "latR", "deltL", "deltR", "core", "quadL", "quadR", "hamL", "hamR", "calfL", "calfR"];
 const MUSCLE_NAME = {
   biL: "\u5DE6\u4E8C\u982D\u808C",

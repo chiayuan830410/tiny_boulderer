@@ -1,4 +1,4 @@
-import { ARM, HIP_HALF, LEG, SHOULDER_HALF, TORSO, HEAD_R, shoulderZ } from "./body.js?v=1bfc380f50";
+import { ARM, HIP_HALF, LEG, SHOULDER_HALF, TORSO, HEAD_R, shoulderZ } from "./body.js?v=f974bbc9e6";
 const UPPER_ARM = 0.32, FOREARM = ARM - UPPER_ARM, THIGH = 0.43, SHIN = LEG - THIGH;
 const MIN_Z = 0.05;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
