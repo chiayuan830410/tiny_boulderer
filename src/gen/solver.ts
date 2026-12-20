@@ -1,7 +1,7 @@
 // 求解器（SPEC 15.2、15.3）：找出爬得完的走法，模擬爬一遍，估難度
 import { Limb, Wall } from '../core/types.js';
 import { autoPelvis, autoTarget } from '../core/body.js';
-import { State, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, onLedge, step } from '../core/sim.js';
+import { State, attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from '../core/sim.js';
 
 const L: Limb[] = ['lh', 'rh', 'lf', 'rf'];
 export type Move = [Limb, number]; // [肢體, 岩點 id]
@@ -66,7 +66,7 @@ export function findPath(w: Wall, limit = 500): Path | null {
 export interface Trial { topped: boolean; peak: number; time: number; stamina: number; reason: string }
 
 /** 照走法用固定步調實際爬一遍：每步停 pause 秒、出手花 0.3 秒 */
-export function simulate(w: Wall, path: Path, pause = 2, restOnJugs = false): Trial {
+export function simulate(w: Wall, path: Path, pause = 2): Trial {
   const s = newState(w), dt = 1 / 30;
   const run = (sec: number): void => { for (let i = 0; i < sec / dt && s.phase === 'climb'; i++) step(s, dt); };
   const mv = ([l, id]: Move): boolean => {
@@ -81,8 +81,7 @@ export function simulate(w: Wall, path: Path, pause = 2, restOnJugs = false): Tr
   for (const m of path.moves) {
     if (!ok) break;
     run(pause);
-        if (restOnJugs && onLedge(s)) for (let i = 0; i < 30 && (Math.max(s.pump.lh, s.pump.rh) > 3 || s.stamina < 95) && s.phase === 'climb'; i++) run(1); // 長路線：站上平台就休息到恢復
-    if (s.phase !== 'climb' || !mv(m)) { ok = false; break; }
+        if (s.phase !== 'climb' || !mv(m)) { ok = false; break; }
     peak = Math.max(peak, s.pump.lh, s.pump.rh);
   }
   if (ok) run(4);

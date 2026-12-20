@@ -1,6 +1,6 @@
-import { isHand } from "../core/types.js?v=965f31b52e";
-import { limbSide, twoBone } from "../core/body.js?v=965f31b52e";
-import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=965f31b52e";
+import { isHand } from "../core/types.js?v=befe6f8b0a";
+import { limbSide, twoBone } from "../core/body.js?v=befe6f8b0a";
+import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=befe6f8b0a";
 const PPM = 48;
 const GROUND_M = 0.25;
 const C = {
@@ -112,7 +112,7 @@ class Renderer {
   }
   box(h) {
     const r = this.rows(h);
-    return h.ledge ? { w: 9, h: 3 } : { w: r[0].length, h: r.length };
+    return { w: r[0].length, h: r.length };
   }
   /** 整面牆的底圖（牆面 + 岩點），只在換牆時重畫。圖的左上角 = 牆面的左上角 */
   wallImage(wall) {
@@ -123,8 +123,7 @@ class Renderer {
     cv.height = H;
     const g = cv.getContext("2d");
     const a = wall.angle;
-    if (wall.theme === "101") this.facade101(g, wall, W, H);
-    else {
+    {
       const tone = a < 0 ? ["#d9c7a3", "#c9b48c", "#b39c74", "#bfa880"] : a === 0 ? [C.wall, C.wallDark, C.seam, C.nut] : a <= 20 ? ["#bda67f", "#ad966d", "#98825c", "#a38c64"] : ["#a8916b", "#98815b", "#836e4c", "#8e7854"];
       this.rect(g, 0, 0, W, H, tone[0]);
       const panel = Math.round(1.25 * PPM);
@@ -137,7 +136,6 @@ class Renderer {
     }
     const pal = PALETTES[(wall.color ?? 0) % PALETTES.length];
     for (const hd of wall.holds) {
-      if (hd.ledge) continue;
       const x = Math.round(hd.x * PPM), y = H - Math.round(hd.y * PPM), b = this.box(hd);
       this.sprite(g, this.rows(hd), x, y, pal);
       if (hd.start) {
@@ -157,24 +155,6 @@ class Renderer {
     this.bgWall = wall;
     return cv;
   }
-  /** 台北 101 的外牆：綠色玻璃帷幕、每一節頂端的平台和古錢裝飾 */
-  facade101(g, wall, W, H) {
-    this.rect(g, 0, 0, W, H, "#4f8f8c");
-    for (let y = 0; y < H; y += 8) this.rect(g, 0, y, W, 1, "#3f7b79");
-    for (let x = 0; x <= W; x += 16) this.rect(g, x, 0, 1, H, "#3f7b79");
-    for (let y = 3; y < H; y += 16) for (let x = 5; x < W; x += 32) this.rect(g, x, y, 6, 3, "#6fb0aa");
-    for (const ly of wall.ledges ?? []) {
-      const y = H - Math.round(ly * PPM);
-      this.rect(g, 0, y - 1, W, 7, "#2c5957");
-      this.rect(g, 0, y - 1, W, 1, "#b8e0da");
-      this.rect(g, 0, y + 6, W, 2, "#1f403f");
-      for (const cx of [Math.round(W * 0.14), Math.round(W * 0.86)]) {
-        this.disc(g, cx, y + 15, 5, "#c9a23a");
-        this.disc(g, cx, y + 15, 3, "#2c5957");
-        this.rect(g, cx - 1, y + 14, 3, 3, "#c9a23a");
-      }
-    }
-  }
   pumpColor(p) {
     const t = Math.min(1, p / 100), mix = (a, b) => Math.round(a + (b - a) * t);
     return `rgb(${mix(239, 216)},${mix(193, 42)},${mix(154, 42)})`;
@@ -183,31 +163,18 @@ class Renderer {
     const g = this.ctx, bw = g.canvas.width, bh = g.canvas.height, wall = s.wall;
     const px = (x) => Math.round((x - v.x0) * PPM), py = (y) => bh - Math.round((y - v.y0) * PPM);
     const P = (p) => [px(p.x), py(p.y)];
-    const is101 = wall.theme === "101";
-    if (is101) {
-      for (let y = 0; y < bh; y += 4) {
-        const alt = v.y0 + (bh - y) / PPM, k = Math.max(0, Math.min(1, alt / wall.height));
-        this.rect(g, 0, y, bw, 4, `rgb(${Math.round(168 - 100 * k)},${Math.round(214 - 96 * k)},${Math.round(238 - 50 * k)})`);
-      }
-      for (let i = 0; i < 14; i++) {
-        const cy = 2.5 + i * 1.9, cx = v.x0 + i * 37 % 11 / 11 * (v.w + 3) - 1.5 + Math.sin(t * 0.05 + i) * 0.3, X = px(cx), Y = py(cy);
-        if (Y > -10 && Y < bh + 10) {
-          this.rect(g, X, Y, 22, 4, "#ffffff");
-          this.rect(g, X + 4, Y - 3, 12, 3, "#ffffff");
-        }
-      }
-    } else {
+    {
       this.rect(g, 0, 0, bw, bh, C.gym);
       for (let x = (-Math.round(v.x0 * PPM) % 24 + 24) % 24; x < bw; x += 24) this.rect(g, x, 0, 1, bh, C.gymLine);
     }
-    const img = this.wallImage(wall), edge = is101 ? "#2c5957" : "#1a1d27";
+    const img = this.wallImage(wall), edge = "#1a1d27";
     g.drawImage(img, px(0), py(wall.height));
     this.rect(g, px(0) - 2, py(wall.height), 2, img.height, edge);
     this.rect(g, px(wall.width), py(wall.height), 2, img.height, edge);
     const gy = py(0);
     if (gy < bh) {
-      this.rect(g, 0, gy, bw, bh - gy, is101 ? "#6b6f78" : C.mat);
-      this.rect(g, 0, gy, bw, 2, is101 ? "#8a8f99" : C.matTop);
+      this.rect(g, 0, gy, bw, bh - gy, C.mat);
+      this.rect(g, 0, gy, bw, 2, C.matTop);
     }
     const outline = (h, col, pad) => {
       const b = this.box(h), x = px(h.x) - Math.floor(b.w / 2) - pad, y = py(h.y) - Math.floor(b.h / 2) - pad, w = b.w + pad * 2, hh = b.h + pad * 2;
@@ -301,7 +268,7 @@ class Renderer {
         this.rect(g, tx + i, ty - i, 1, 1, "#ff4040");
       }
     }
-    if (!is101) {
+    {
       const lean = Math.tan(wall.angle * Math.PI / 180);
       this.rect(g, 2, 2, 21, 23, "#1b1f2a");
       this.rect(g, 3, 21, 19, 2, C.mat);

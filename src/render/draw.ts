@@ -93,7 +93,7 @@ export class Renderer {
     for (let x = 0; x < W; x++) { let row = ''; for (let y = 0; y < H; y++) row += d === 1 ? src[H - 1 - y][x] : src[y][W - 1 - x]; out.push(row); }
     return out;
   }
-  private box(h: Hold): { w: number; h: number } { const r = this.rows(h); return h.ledge ? { w: 9, h: 3 } : { w: r[0].length, h: r.length }; }
+  private box(h: Hold): { w: number; h: number } { const r = this.rows(h); return { w: r[0].length, h: r.length }; }
 
   /** 整面牆的底圖（牆面 + 岩點），只在換牆時重畫。圖的左上角 = 牆面的左上角 */
   private wallImage(wall: Wall): HTMLCanvasElement {
@@ -102,8 +102,7 @@ export class Renderer {
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const g = cv.getContext('2d')!;
     const a = wall.angle;
-    if (wall.theme === '101') this.facade101(g, wall, W, H);
-    else {
+    {
       // 木板牆：顏色隨角度變（slab 較亮、外傾較暗）
       const tone = a < 0 ? ['#d9c7a3', '#c9b48c', '#b39c74', '#bfa880'] : a === 0 ? [C.wall, C.wallDark, C.seam, C.nut] : a <= 20 ? ['#bda67f', '#ad966d', '#98825c', '#a38c64'] : ['#a8916b', '#98815b', '#836e4c', '#8e7854'];
       this.rect(g, 0, 0, W, H, tone[0]);
@@ -114,7 +113,6 @@ export class Renderer {
     }
     const pal = PALETTES[(wall.color ?? 0) % PALETTES.length] as unknown as Record<string, string>;
     for (const hd of wall.holds) {
-      if (hd.ledge) continue; // 平台畫在外牆上，不另外畫岩點
       const x = Math.round(hd.x * PPM), y = H - Math.round(hd.y * PPM), b = this.box(hd);
       this.sprite(g, this.rows(hd), x, y, pal);
       if (hd.start) { // 起攀點：兩條白色膠帶
@@ -130,19 +128,6 @@ export class Renderer {
     return cv;
   }
 
-  /** 台北 101 的外牆：綠色玻璃帷幕、每一節頂端的平台和古錢裝飾 */
-  private facade101(g: G, wall: Wall, W: number, H: number): void {
-    this.rect(g, 0, 0, W, H, '#4f8f8c');
-    for (let y = 0; y < H; y += 8) this.rect(g, 0, y, W, 1, '#3f7b79');          // 樓層線
-    for (let x = 0; x <= W; x += 16) this.rect(g, x, 0, 1, H, '#3f7b79');        // 窗框
-    for (let y = 3; y < H; y += 16) for (let x = 5; x < W; x += 32) this.rect(g, x, y, 6, 3, '#6fb0aa'); // 玻璃反光
-    for (const ly of wall.ledges ?? []) {
-      const y = H - Math.round(ly * PPM);
-      this.rect(g, 0, y - 1, W, 7, '#2c5957'); this.rect(g, 0, y - 1, W, 1, '#b8e0da'); this.rect(g, 0, y + 6, W, 2, '#1f403f'); // 平台
-      for (const cx of [Math.round(W * 0.14), Math.round(W * 0.86)]) { this.disc(g, cx, y + 15, 5, '#c9a23a'); this.disc(g, cx, y + 15, 3, '#2c5957'); this.rect(g, cx - 1, y + 14, 3, 3, '#c9a23a'); } // 古錢裝飾
-    }
-  }
-
   private pumpColor(p: number): string {
     const t = Math.min(1, p / 100), mix = (a: number, b: number) => Math.round(a + (b - a) * t);
     return `rgb(${mix(0xef, 0xd8)},${mix(0xc1, 0x2a)},${mix(0x9a, 0x2a)})`;
@@ -152,23 +137,19 @@ export class Renderer {
     const g = this.ctx, bw = g.canvas.width, bh = g.canvas.height, wall = s.wall;
     const px = (x: number): number => Math.round((x - v.x0) * PPM), py = (y: number): number => bh - Math.round((y - v.y0) * PPM);
     const P = (p: Vec): [number, number] => [px(p.x), py(p.y)];
-    const is101 = wall.theme === '101';
 
     // 背景：牆以外的地方
-    if (is101) { // 天空隨高度變藍，遠處有雲
-      for (let y = 0; y < bh; y += 4) { const alt = v.y0 + (bh - y) / PPM, k = Math.max(0, Math.min(1, alt / wall.height)); this.rect(g, 0, y, bw, 4, `rgb(${Math.round(168 - 100 * k)},${Math.round(214 - 96 * k)},${Math.round(238 - 50 * k)})`); }
-      for (let i = 0; i < 14; i++) { const cy = 2.5 + i * 1.9, cx = v.x0 + (((i * 37) % 11) / 11) * (v.w + 3) - 1.5 + Math.sin(t * 0.05 + i) * 0.3, X = px(cx), Y = py(cy); if (Y > -10 && Y < bh + 10) { this.rect(g, X, Y, 22, 4, '#ffffff'); this.rect(g, X + 4, Y - 3, 12, 3, '#ffffff'); } }
-    } else {
+    {
       this.rect(g, 0, 0, bw, bh, C.gym);
       for (let x = (((-Math.round(v.x0 * PPM)) % 24) + 24) % 24; x < bw; x += 24) this.rect(g, x, 0, 1, bh, C.gymLine);
     }
     // 牆
-    const img = this.wallImage(wall), edge = is101 ? '#2c5957' : '#1a1d27';
+    const img = this.wallImage(wall), edge = '#1a1d27';
     g.drawImage(img, px(0), py(wall.height));
     this.rect(g, px(0) - 2, py(wall.height), 2, img.height, edge); this.rect(g, px(wall.width), py(wall.height), 2, img.height, edge);
     // 地面
     const gy = py(0);
-    if (gy < bh) { this.rect(g, 0, gy, bw, bh - gy, is101 ? '#6b6f78' : C.mat); this.rect(g, 0, gy, bw, 2, is101 ? '#8a8f99' : C.matTop); }
+    if (gy < bh) { this.rect(g, 0, gy, bw, bh - gy, C.mat); this.rect(g, 0, gy, bw, 2, C.matTop); }
 
     // 拖曳中的提示：搆得到的點、會吸附的點、放下休息的圈
     const outline = (h: Hold, col: string, pad: number): void => {
@@ -247,7 +228,7 @@ export class Renderer {
       for (let i = -2; i <= 2; i++) { this.rect(g, tx + i, ty + i, 1, 1, '#ff4040'); this.rect(g, tx + i, ty - i, 1, 1, '#ff4040'); }
     }
     // 左上角：牆面的側面剖面（人在右邊）
-    if (!is101) {
+    {
       const lean = Math.tan((wall.angle * Math.PI) / 180);
       this.rect(g, 2, 2, 21, 23, '#1b1f2a'); this.rect(g, 3, 21, 19, 2, C.mat);
       for (let i = 0; i < 17; i++) this.rect(g, Math.round(9 + lean * i), 20 - i, 2, 1, C.wall);

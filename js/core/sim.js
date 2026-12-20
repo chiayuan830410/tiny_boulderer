@@ -1,6 +1,6 @@
-import { LIMBS, isHand } from "./types.js?v=965f31b52e";
-import { ARM, LEG, autoPelvis, autoTarget, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=965f31b52e";
-import { COM_UP, solveStatics } from "./statics.js?v=965f31b52e";
+import { LIMBS, isHand } from "./types.js?v=befe6f8b0a";
+import { ARM, LEG, autoPelvis, autoTarget, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=befe6f8b0a";
+import { COM_UP, solveStatics } from "./statics.js?v=befe6f8b0a";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;
@@ -38,7 +38,6 @@ function newState(wall, mode = "auto", attempts = 0) {
     goalKey: "",
     stKey: "",
     slipT: 9,
-    fallFromY: 0,
     fallT: 0,
     fallVy: 0,
     landT: -1,
@@ -143,7 +142,7 @@ function endDrag(s) {
   s.contacts[limb] = next;
   if (moved && (next.kind === "hold" || next.kind === "wall")) {
     s.moves++;
-    if (s.phase === "climb") s.stamina = Math.max(0, s.stamina - STAMINA_PER_MOVE / (s.wall.staminaScale ?? 1));
+    if (s.phase === "climb") s.stamina = Math.max(0, s.stamina - STAMINA_PER_MOVE);
   }
   if (s.phase === "pre" && LIMBS.every((l) => {
     const c = s.contacts[l];
@@ -161,12 +160,6 @@ function moveBody(s, p) {
 function setMode(s, m) {
   s.mode = m;
 }
-function onLedge(s, pts = attached(s)) {
-  return ["lf", "rf"].every((l) => {
-    const c = s.contacts[l];
-    return !!pts[l] && c.kind === "hold" && !!holdOf(s, c.id).ledge;
-  });
-}
 function supportsOf(s, pelvis, pts, kin = pts) {
   const j = jointsOf(pelvis, kin), out = [];
   for (const l of LIMBS) {
@@ -181,14 +174,6 @@ function supportsOf(s, pelvis, pts, kin = pts) {
   return out;
 }
 function staticsAt(s, pelvis, pts, kin = pts) {
-  if (onLedge(s, pts)) {
-    const effort = {}, force = {};
-    for (const l of LIMBS) if (pts[l]) {
-      effort[l] = 0;
-      force[l] = [0, isHand(l) ? 0 : 0.5, 0];
-    }
-    return { ok: true, residual: 0, overload: 0, zc: 0.15, force, effort };
-  }
   return solveStatics(supportsOf(s, pelvis, pts, kin), pelvis.x, pelvis.y + COM_UP, s.wall.angle);
 }
 function bendOf(pelvis, kin, limb, p) {
@@ -241,7 +226,6 @@ function fall(s, reason) {
   s.fallT = 0;
   s.fallVy = 0;
   s.landT = -1;
-  s.fallFromY = s.pelvis.y;
   s.fallDir = s.pelvis.x < s.wall.width / 2 ? 1 : -1;
 }
 function bail(s) {
@@ -329,9 +313,7 @@ function step(s, dt) {
   s.slipT += dt;
   const rise = Math.max(0, s.pelvis.y - y0);
   const feetE = ["lf", "rf"].map((l) => st.effort[l] ?? 0);
-  s.stamina = Math.max(0, s.stamina - ((STAMINA_PER_SEC + STAMINA_LEGS * (feetE[0] + feetE[1]) / 2) * dt + RISE_STAMINA * rise) / (s.wall.staminaScale ?? 1));
-  const ledge = onLedge(s, pts);
-  if (ledge) s.stamina = Math.min(100, s.stamina + 4 * dt);
+  s.stamina = Math.max(0, s.stamina - (STAMINA_PER_SEC + STAMINA_LEGS * (feetE[0] + feetE[1]) / 2) * dt - RISE_STAMINA * rise);
   const fatigue = 1 + (1 - s.stamina / 100) * 0.8;
   const recover = PUMP_RECOVER * (0.4 + 0.6 * (s.stamina / 100));
   for (const l of ["lh", "rh"]) {
@@ -339,7 +321,6 @@ function step(s, dt) {
     let rate;
     if (s.drag && s.drag.limb === l) rate = -DRAG_RECOVER;
     else if (c.kind === "free") rate = -SHAKE_RECOVER;
-    else if (ledge) rate = -SHAKE_RECOVER / 2;
     else {
       const e = Math.min(1.5, st.effort[l] ?? 0);
       rate = PUMP_K * strainOf(e) * bendOf(s.pelvis, pts, l, pts[l]) * fatigue - recover;
@@ -415,7 +396,6 @@ export {
   moveBody,
   nearestHold,
   newState,
-  onLedge,
   reachableHolds,
   setMode,
   shakeZone,

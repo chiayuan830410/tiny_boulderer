@@ -1,5 +1,5 @@
-import { autoPelvis, autoTarget } from "../core/body.js?v=965f31b52e";
-import { attached, beginDrag, bestPelvis, contactPos, endDrag, newState, onLedge, step } from "../core/sim.js?v=965f31b52e";
+import { autoPelvis, autoTarget } from "../core/body.js?v=befe6f8b0a";
+import { attached, beginDrag, bestPelvis, contactPos, endDrag, newState, step } from "../core/sim.js?v=befe6f8b0a";
 const L = ["lh", "rh", "lf", "rf"];
 function poseEval(s, ids) {
   L.forEach((l, i) => {
@@ -52,7 +52,7 @@ function findPath(w, limit = 500) {
   }
   return null;
 }
-function simulate(w, path, pause = 2, restOnJugs = false) {
+function simulate(w, path, pause = 2) {
   const s = newState(w), dt = 1 / 30;
   const run = (sec) => {
     for (let i = 0; i < sec / dt && s.phase === "climb"; i++) step(s, dt);
@@ -70,7 +70,6 @@ function simulate(w, path, pause = 2, restOnJugs = false) {
   for (const m of path.moves) {
     if (!ok) break;
     run(pause);
-    if (restOnJugs && onLedge(s)) for (let i = 0; i < 30 && (Math.max(s.pump.lh, s.pump.rh) > 3 || s.stamina < 95) && s.phase === "climb"; i++) run(1);
     if (s.phase !== "climb" || !mv(m)) {
       ok = false;
       break;

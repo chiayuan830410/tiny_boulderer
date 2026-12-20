@@ -1,9 +1,8 @@
-// 進入點：選單、遊戲迴圈、輸入、鏡頭、資訊列、成績與分享（SPEC 第 4、13、16、17、18 節）
+// 進入點：選單、遊戲迴圈、輸入、鏡頭、資訊列、成績與分享（SPEC 第 4、13、16、17、19 節）
 import { LIMBS, Limb, Vec } from './core/types.js';
 import { dist } from './core/body.js';
 import { ANGLES } from './core/wall.js';
-import { TOWER_REAL_HEIGHT } from './core/tower.js';
-import { CROUCH_T, SNAP, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bodyJoints, canPick, dragTo, endDrag, handOnHold, limbEnd, moveBody, newState, onLedge, setMode, step } from './core/sim.js';
+import { CROUCH_T, SNAP, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bodyJoints, canPick, dragTo, endDrag, handOnHold, limbEnd, moveBody, newState, setMode, step } from './core/sim.js';
 import { LEVELS } from './gen/levels.js';
 import { searchRoute } from './gen/grade.js';
 import { GROUND_M, PPM, Renderer, View } from './render/draw.js';
@@ -68,8 +67,7 @@ function startRoute(r: Route, keepChallenge = false): void {
   $('label').textContent = labelOf(r);
   layout();
   prev = snapshot();
-  if (r.kind === 'tower') say('致敬 Alex Honnold：2026 年 1 月 25 日徒手攀登台北 101，1 小時 31 分', 6);
-  else if (challenge) say(`要打敗的成績：${fmtBest(challenge)}`, 5);
+  if (challenge) say(`要打敗的成績：${fmtBest(challenge)}`, 5);
 }
 function restart(): void { startRoute(route, true); }
 
@@ -145,8 +143,6 @@ function openMenu(): void {
     html += '</div>';
   }
   $('levels').innerHTML = html;
-  const tb = save.best['T101'];
-  $('towerBest').textContent = tb ? `最佳：${fmtBest(tb)}` : '';
   $('btnSound').textContent = save.sound ? '音效：開' : '音效：關';
   $('genMsg').textContent = '';
   $('menu').classList.remove('hidden'); $('result').classList.add('hidden');
@@ -155,7 +151,6 @@ $('levels').addEventListener('click', e => {
   const b = (e.target as HTMLElement).closest('button[data-lv]') as HTMLButtonElement | null;
   if (b && !b.disabled) { unlockAudio(); sfx.click(); startRoute({ kind: 'level', idx: +b.dataset.lv! }); }
 });
-on('btnTower', () => startRoute({ kind: 'tower' }));
 on('btnPractice', () => startRoute({ kind: 'practice', angle: 0 }));
 // 自由模式：一步一步試，每一步之間讓畫面更新
 let genBusy = false;
@@ -218,11 +213,9 @@ function finish(): void {
     msg = `${fmtBest(lastResult)}　${s.moves} 個動作`;
     if (challenge) msg += better(lastResult, challenge) ? `<br>贏了！對方是${fmtBest(challenge)}` : `<br>還沒贏：對方是${fmtBest(challenge)}`;
     else if (old && !better(lastResult, old)) msg += `<br>你的最佳：${fmtBest(old)}`;
-    if (route.kind === 'tower') msg += `<br>登頂 ${TOWER_REAL_HEIGHT} 公尺。致敬 Alex Honnold`;
   } else {
     save.tries[key] = s.attempts;
     msg = `${s.fallReason}　爬了 ${fmt(s.time)}　第 ${s.attempts} 次嘗試`;
-    if (route.kind === 'tower') msg += `<br>爬到 ${towerMeters(s.fallFromY)} 公尺`;
   }
   store(save);
   $('resTitle').textContent = topped ? '完攀！' : '掉下來了';
@@ -231,7 +224,6 @@ function finish(): void {
   $('btnShare').classList.toggle('hidden', !shareable(route));
   $('result').classList.remove('hidden');
 }
-const towerMeters = (y: number): number => { const top = s.wall.holds.find(h => h.top)!; return Math.round(clamp(y / top.y, 0, 1) * TOWER_REAL_HEIGHT); };
 
 // ---------- 資訊列 ----------
 function bar(id: string, v: number, danger: boolean): void {
@@ -243,7 +235,7 @@ function bar(id: string, v: number, danger: boolean): void {
 function hud(): void {
   bar('pumpL', s.pump.lh, true); bar('pumpR', s.pump.rh, true); bar('stam', s.stamina, false);
   $('time').textContent = fmt(s.time);
-  $('tries').textContent = route.kind === 'tower' && s.phase !== 'pre' ? `${towerMeters(s.pelvis.y + 0.7)} m` : `第 ${Math.max(1, s.attempts + (s.phase === 'pre' ? 1 : 0))} 次`;
+  $('tries').textContent = `第 ${Math.max(1, s.attempts + (s.phase === 'pre' ? 1 : 0))} 次`;
   $('btnMode').textContent = s.mode === 'auto' ? '重心：自動' : '重心：手動';
   if (route.kind === 'practice') $('btnAngle').textContent = angleName(route.angle);
   const warn = s.phase === 'climb' && s.unstable > 0.08;
@@ -254,7 +246,6 @@ function hud(): void {
   else if (warn) hint = '撐不住了！快調整手腳或重心';
   else if (s.phase === 'climb' && s.slipT < 1.2) hint = '貼在牆上的手腳滑掉了';
   else if (s.topTimer > 0) hint = `穩住！${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} 秒`;
-  else if (s.phase === 'climb' && onLedge(s)) hint = '站在平台上：可以放開雙手休息';
   else if (s.drag && (s.drag.limb === 'lh' || s.drag.limb === 'rh')) hint = '亮白框的點搆得到；放進虛線圈 = 手放下休息；放在牆面上 = 撐牆';
   else if (s.drag) hint = s.phase === 'climb' ? '亮白框的點搆得到；放在牆面上 = 踢牆／flag' : '亮白框的點搆得到';
   else hint = s.mode === 'manual' ? '手動模式：拖身體上的十字移動重心，再伸手腳' : '雙手抓住 TOP 點穩住 3 秒就完攀';

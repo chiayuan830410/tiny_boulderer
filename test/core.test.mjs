@@ -222,9 +222,8 @@ test('湊目標難度：垂直牆 V1 和 V4 湊得到，而且結果固定可重
   assert.equal(gradeOf(simulate(generate(v4.spec), findPath(generate(v4.spec)))), v4.grade, '用同一份規格重新生成，難度一樣');
 });
 
-// ---------- 關卡與特別關 ----------
+// ---------- 關卡 ----------
 import { LEVELS } from '../js/gen/levels.js';
-import { tower101 } from '../js/core/tower.js';
 test('21 關：三種角度各 7 關，每一關求解器都爬得完，算出來的級數跟表上一樣', () => {
   assert.equal(LEVELS.length, 21);
   LEVELS.forEach((l, i) => {
@@ -233,11 +232,4 @@ test('21 關：三種角度各 7 關，每一關求解器都爬得完，算出�
     assert.ok(path, `第 ${i + 1} 關找不到走法`);
     assert.equal(gradeOf(simulate(w, path)), l.grade, `第 ${i + 1} 關的級數`);
   });
-});
-test('台北 101：求解器爬得完；站上平台可以放手休息', () => {
-  const w = tower101(), path = findPath(w, 6000);
-  assert.ok(path, '找不到走法');
-  const tr = simulate(w, path, 1, true);
-  console.log(`  101：牆高 ${w.height} m，${path.moves.length} 個動作，pump 最高 ${tr.peak.toFixed(0)}，剩餘體力 ${tr.stamina.toFixed(0)}`);
-  assert.ok(tr.topped, tr.reason);
 });

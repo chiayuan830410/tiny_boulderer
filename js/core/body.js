@@ -1,4 +1,4 @@
-import { isHand } from "./types.js?v=965f31b52e";
+import { isHand } from "./types.js?v=befe6f8b0a";
 const TORSO = 0.5;
 const SHOULDER_HALF = 0.18;
 const HIP_HALF = 0.1;

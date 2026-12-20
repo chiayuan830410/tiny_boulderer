@@ -121,17 +121,10 @@ try {
   check('自由模式：生成一條垂直牆的線並開始', await pg.evaluate(() => __tb.route.kind === 'free' && __tb.s.wall.angle === 0 && __tb.s.phase === 'pre' && /自由　V\d/.test(document.querySelector('#label').textContent)), await pg.evaluate(() => document.querySelector('#genMsg').textContent));
   await pg.screenshot({ path: OUT + '/tb_6_free.png' });
 
-  // ---------- 特別關：台北 101 ----------
-  await pg.click('#btnMenu'); await pg.click('#btnTower');
-  check('台北 101：很高的牆，畫面只顯示一部分', await pg.evaluate(() => __tb.s.wall.theme === '101' && __tb.s.wall.height > 20 && __tb.view.h < __tb.s.wall.height));
-  await pg.waitForTimeout(300); await pg.screenshot({ path: OUT + '/tb_7_tower_start.png' });
-  await pg.evaluate(() => { const s = __tb.s, w = s.wall, L = w.holds.filter(h => h.ledge), a = L[6], b = L[7]; const hs = w.holds.filter(h => h.type !== 'foot' && h.y > a.y + 1.2 && h.y < a.y + 1.9); s.phase = 'climb'; s.attempts = 1; s.contacts = { lh: { kind: 'hold', id: hs[0].id }, rh: { kind: 'hold', id: hs[hs.length - 1].id }, lf: { kind: 'hold', id: a.id }, rf: { kind: 'hold', id: b.id } }; });
-  await pg.waitForTimeout(1500);
-  check('爬高之後鏡頭跟著人往上；站在平台上撐得住', await pg.evaluate(() => __tb.view.y0 > 5 && __tb.s.phase === 'climb' && __tb.s.st.ok && document.querySelector('#tries').textContent.includes('m')), await pg.evaluate(() => JSON.stringify([__tb.view.y0, __tb.s.phase, __tb.s.pelvis])));
-  await pg.evaluate(() => { __tb.s.contacts.lh = { kind: 'free' }; __tb.s.contacts.rh = { kind: 'free' }; __tb.s.pump.lh = 50; });
-  await pg.waitForTimeout(1500);
-  check('站在平台上可以放開雙手休息，pump 會退', await pg.evaluate(() => __tb.s.phase === 'climb' && __tb.s.pump.lh < 45));
-  await pg.screenshot({ path: OUT + '/tb_8_tower_ledge.png' });
+  check('選單裡沒有台北 101；舊的 101 連結點開會回到選單', await pg.evaluate(() => !document.querySelector('#btnTower') && !document.body.textContent.includes('101')));
+  const old = await open('old101', { width: 900, height: 700 }, false, URL0 + '?r=T101');
+  check('舊的 101 挑戰連結：回到選單', await old.evaluate(() => !document.querySelector('#menu').classList.contains('hidden')));
+  await old.close();
 
   // ---------- 手機 ----------
   const ph = await open('phone', { width: 390, height: 780 }, true);

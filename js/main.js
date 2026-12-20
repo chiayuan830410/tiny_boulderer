@@ -1,14 +1,13 @@
-import { LIMBS } from "./core/types.js?v=965f31b52e";
-import { dist } from "./core/body.js?v=965f31b52e";
-import { ANGLES } from "./core/wall.js?v=965f31b52e";
-import { TOWER_REAL_HEIGHT } from "./core/tower.js?v=965f31b52e";
-import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bodyJoints, canPick, dragTo, endDrag, handOnHold, limbEnd, moveBody, newState, onLedge, setMode, step } from "./core/sim.js?v=965f31b52e";
-import { LEVELS } from "./gen/levels.js?v=965f31b52e";
-import { searchRoute } from "./gen/grade.js?v=965f31b52e";
-import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=965f31b52e";
-import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=965f31b52e";
-import { better, load, store } from "./ui/storage.js?v=965f31b52e";
-import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=965f31b52e";
+import { LIMBS } from "./core/types.js?v=befe6f8b0a";
+import { dist } from "./core/body.js?v=befe6f8b0a";
+import { ANGLES } from "./core/wall.js?v=befe6f8b0a";
+import { CROUCH_T, SNAP, TOPPLE_T, TOP_HOLD_SECONDS, bail, beginDrag, bodyJoints, canPick, dragTo, endDrag, handOnHold, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=befe6f8b0a";
+import { LEVELS } from "./gen/levels.js?v=befe6f8b0a";
+import { searchRoute } from "./gen/grade.js?v=befe6f8b0a";
+import { GROUND_M, PPM, Renderer } from "./render/draw.js?v=befe6f8b0a";
+import { setSound, sfx, unlockAudio } from "./ui/audio.js?v=befe6f8b0a";
+import { better, load, store } from "./ui/storage.js?v=befe6f8b0a";
+import { angleName, keyOf, labelOf, readUrl, shareUrl, shareable, wallOf } from "./ui/route.js?v=befe6f8b0a";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage"), loupe = $("loupe");
 const ctx = cv.getContext("2d"), lctx = loupe.getContext("2d");
@@ -75,8 +74,7 @@ function startRoute(r, keepChallenge = false) {
   $("label").textContent = labelOf(r);
   layout();
   prev = snapshot();
-  if (r.kind === "tower") say("\u81F4\u656C Alex Honnold\uFF1A2026 \u5E74 1 \u6708 25 \u65E5\u5F92\u624B\u6500\u767B\u53F0\u5317 101\uFF0C1 \u5C0F\u6642 31 \u5206", 6);
-  else if (challenge) say(`\u8981\u6253\u6557\u7684\u6210\u7E3E\uFF1A${fmtBest(challenge)}`, 5);
+  if (challenge) say(`\u8981\u6253\u6557\u7684\u6210\u7E3E\uFF1A${fmtBest(challenge)}`, 5);
 }
 function restart() {
   startRoute(route, true);
@@ -201,8 +199,6 @@ function openMenu() {
     html += "</div>";
   }
   $("levels").innerHTML = html;
-  const tb = save.best["T101"];
-  $("towerBest").textContent = tb ? `\u6700\u4F73\uFF1A${fmtBest(tb)}` : "";
   $("btnSound").textContent = save.sound ? "\u97F3\u6548\uFF1A\u958B" : "\u97F3\u6548\uFF1A\u95DC";
   $("genMsg").textContent = "";
   $("menu").classList.remove("hidden");
@@ -216,7 +212,6 @@ $("levels").addEventListener("click", (e) => {
     startRoute({ kind: "level", idx: +b.dataset.lv });
   }
 });
-on("btnTower", () => startRoute({ kind: "tower" }));
 on("btnPractice", () => startRoute({ kind: "practice", angle: 0 }));
 let genBusy = false;
 on("btnGen", () => {
@@ -283,11 +278,9 @@ function finish() {
     msg = `${fmtBest(lastResult)}\u3000${s.moves} \u500B\u52D5\u4F5C`;
     if (challenge) msg += better(lastResult, challenge) ? `<br>\u8D0F\u4E86\uFF01\u5C0D\u65B9\u662F${fmtBest(challenge)}` : `<br>\u9084\u6C92\u8D0F\uFF1A\u5C0D\u65B9\u662F${fmtBest(challenge)}`;
     else if (old && !better(lastResult, old)) msg += `<br>\u4F60\u7684\u6700\u4F73\uFF1A${fmtBest(old)}`;
-    if (route.kind === "tower") msg += `<br>\u767B\u9802 ${TOWER_REAL_HEIGHT} \u516C\u5C3A\u3002\u81F4\u656C Alex Honnold`;
   } else {
     save.tries[key] = s.attempts;
     msg = `${s.fallReason}\u3000\u722C\u4E86 ${fmt(s.time)}\u3000\u7B2C ${s.attempts} \u6B21\u5617\u8A66`;
-    if (route.kind === "tower") msg += `<br>\u722C\u5230 ${towerMeters(s.fallFromY)} \u516C\u5C3A`;
   }
   store(save);
   $("resTitle").textContent = topped ? "\u5B8C\u6500\uFF01" : "\u6389\u4E0B\u4F86\u4E86";
@@ -296,10 +289,6 @@ function finish() {
   $("btnShare").classList.toggle("hidden", !shareable(route));
   $("result").classList.remove("hidden");
 }
-const towerMeters = (y) => {
-  const top = s.wall.holds.find((h) => h.top);
-  return Math.round(clamp(y / top.y, 0, 1) * TOWER_REAL_HEIGHT);
-};
 function bar(id, v, danger) {
   const el = $(id);
   el.style.width = clamp(v, 0, 100).toFixed(1) + "%";
@@ -311,7 +300,7 @@ function hud() {
   bar("pumpR", s.pump.rh, true);
   bar("stam", s.stamina, false);
   $("time").textContent = fmt(s.time);
-  $("tries").textContent = route.kind === "tower" && s.phase !== "pre" ? `${towerMeters(s.pelvis.y + 0.7)} m` : `\u7B2C ${Math.max(1, s.attempts + (s.phase === "pre" ? 1 : 0))} \u6B21`;
+  $("tries").textContent = `\u7B2C ${Math.max(1, s.attempts + (s.phase === "pre" ? 1 : 0))} \u6B21`;
   $("btnMode").textContent = s.mode === "auto" ? "\u91CD\u5FC3\uFF1A\u81EA\u52D5" : "\u91CD\u5FC3\uFF1A\u624B\u52D5";
   if (route.kind === "practice") $("btnAngle").textContent = angleName(route.angle);
   const warn = s.phase === "climb" && s.unstable > 0.08;
@@ -322,7 +311,6 @@ function hud() {
   else if (warn) hint = "\u6490\u4E0D\u4F4F\u4E86\uFF01\u5FEB\u8ABF\u6574\u624B\u8173\u6216\u91CD\u5FC3";
   else if (s.phase === "climb" && s.slipT < 1.2) hint = "\u8CBC\u5728\u7246\u4E0A\u7684\u624B\u8173\u6ED1\u6389\u4E86";
   else if (s.topTimer > 0) hint = `\u7A69\u4F4F\uFF01${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} \u79D2`;
-  else if (s.phase === "climb" && onLedge(s)) hint = "\u7AD9\u5728\u5E73\u53F0\u4E0A\uFF1A\u53EF\u4EE5\u653E\u958B\u96D9\u624B\u4F11\u606F";
   else if (s.drag && (s.drag.limb === "lh" || s.drag.limb === "rh")) hint = "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u9032\u865B\u7DDA\u5708 = \u624B\u653E\u4E0B\u4F11\u606F\uFF1B\u653E\u5728\u7246\u9762\u4E0A = \u6490\u7246";
   else if (s.drag) hint = s.phase === "climb" ? "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u5728\u7246\u9762\u4E0A = \u8E22\u7246\uFF0Fflag" : "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230";
   else hint = s.mode === "manual" ? "\u624B\u52D5\u6A21\u5F0F\uFF1A\u62D6\u8EAB\u9AD4\u4E0A\u7684\u5341\u5B57\u79FB\u52D5\u91CD\u5FC3\uFF0C\u518D\u4F38\u624B\u8173" : "\u96D9\u624B\u6293\u4F4F TOP \u9EDE\u7A69\u4F4F 3 \u79D2\u5C31\u5B8C\u6500";
