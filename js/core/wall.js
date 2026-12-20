@@ -1,10 +1,11 @@
-const HOLD_DIFF = { jug: 0.25, edge: 0.6, pocket: 0.9, sloper: 1, pinch: 1.1, crimp: 1.2, foot: 9 };
 const HOLD_NAME = { jug: "\u5927\u628A\u624B\u9EDE", edge: "\u5E73\u908A", crimp: "\u5C0F\u908A", sloper: "\u659C\u9762\u9EDE", pinch: "\u634F\u9EDE", pocket: "\u6D1E\u9EDE", foot: "\u8173\u9EDE" };
-function testWall() {
+const ANGLES = [-10, 0, 20, 35];
+function testWall(angle = 0) {
   const hand = [
     [1.7, 1.85, "jug", "start"],
     [2.2, 1.9, "edge", "start"],
-    [2.5, 2.35, "edge"],
+    [2.5, 2.35, "edge", "side"],
+    // 側拉點：可抓的面朝右
     [1.85, 2.7, "crimp"],
     [2.45, 3.05, "sloper"],
     [1.75, 3.3, "jug"],
@@ -25,12 +26,12 @@ function testWall() {
     [1.45, 2.75]
   ];
   const holds = [];
-  for (const [x, y, type, tag] of hand) holds.push({ id: holds.length, x, y, type, start: tag === "start", top: tag === "top" });
+  for (const [x, y, type, tag] of hand) holds.push({ id: holds.length, x, y, type, start: tag === "start", top: tag === "top", dir: tag === "side" ? 90 : 0 });
   for (const [x, y, tag] of foot) holds.push({ id: holds.length, x, y, type: "foot", start: tag === "start" });
-  return { width: 4, height: 4.5, angle: 0, holds };
+  return { width: 4, height: 4.5, angle, holds };
 }
 export {
-  HOLD_DIFF,
+  ANGLES,
   HOLD_NAME,
   testWall
 };

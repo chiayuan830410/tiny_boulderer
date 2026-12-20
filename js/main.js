@@ -1,8 +1,8 @@
-import { LIMBS } from "./core/types.js?v=ad814065e3";
-import { dist } from "./core/body.js?v=ad814065e3";
-import { testWall } from "./core/wall.js?v=ad814065e3";
-import { CROUCH_T, TOPPLE_T, SNAP, TOP_HOLD_SECONDS, bail, handOnHold, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=ad814065e3";
-import { GROUND_PX, PPM, Renderer } from "./render/draw.js?v=ad814065e3";
+import { LIMBS } from "./core/types.js?v=c539c78af2";
+import { dist } from "./core/body.js?v=c539c78af2";
+import { ANGLES, testWall } from "./core/wall.js?v=c539c78af2";
+import { CROUCH_T, TOPPLE_T, SNAP, TOP_HOLD_SECONDS, bail, handOnHold, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=c539c78af2";
+import { GROUND_PX, PPM, Renderer } from "./render/draw.js?v=c539c78af2";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage");
 const ctx = cv.getContext("2d");
@@ -11,6 +11,7 @@ let s = newState(testWall());
 let view = { x0: 0, w: s.wall.width };
 let bodyGrab = null;
 let flash = "", flashUntil = 0;
+let showForces = false;
 let now = 0;
 function layout() {
   const hud2 = $("hud").offsetHeight, hint = $("hint").offsetHeight;
@@ -96,6 +97,18 @@ $("btnRetry").addEventListener("click", () => {
   } else if (s.phase !== "falling") restart();
 });
 $("btnAgain").addEventListener("click", restart);
+const angleName = (a) => a < 0 ? `slab ${a}\xB0` : a === 0 ? "\u5782\u76F4 0\xB0" : `\u5916\u50BE ${a}\xB0`;
+$("btnAngle").addEventListener("click", () => {
+  const next = ANGLES[(ANGLES.indexOf(s.wall.angle) + 1) % ANGLES.length];
+  s = newState(testWall(next), s.mode, 0);
+  bodyGrab = null;
+  layout();
+  say(`\u7246\u9762\u63DB\u6210 ${angleName(next)}`);
+});
+$("btnForce").addEventListener("click", () => {
+  showForces = !showForces;
+  $("btnForce").classList.toggle("on", showForces);
+});
 const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
 function bar(id, v, danger) {
   const el = $(id);
@@ -110,15 +123,19 @@ function hud() {
   $("time").textContent = fmt(s.time);
   $("tries").textContent = `\u7B2C ${Math.max(1, s.attempts + (s.phase === "pre" ? 1 : 0))} \u6B21`;
   $("btnMode").textContent = s.mode === "auto" ? "\u91CD\u5FC3\uFF1A\u81EA\u52D5" : "\u91CD\u5FC3\uFF1A\u624B\u52D5";
+  $("btnAngle").textContent = angleName(s.wall.angle);
   let hint;
   if (now < flashUntil) hint = flash;
   else if (s.phase === "pre") hint = handOnHold(s) ? "\u518D\u628A\u96D9\u8173\u8E29\u4E0A\u8CBC\u767D\u8272\u81A0\u5E36\u7684\u8D77\u6500\u9EDE\uFF0C\u5C31\u6703\u958B\u59CB\u8A08\u6642" : "\u5148\u628A\u624B\u62D6\u5230\u8CBC\u767D\u8272\u81A0\u5E36\u7684\u8D77\u6500\u9EDE\uFF08\u62D6\u624B\u638C\u7684\u767D\u9EDE\uFF09";
   else if (s.phase === "falling" || s.phase === "fall") hint = s.fallReason;
+  else if (s.phase === "climb" && s.unstable > 0.08) hint = "\u6490\u4E0D\u4F4F\u4E86\uFF01\u5FEB\u8ABF\u6574\u624B\u8173\u6216\u91CD\u5FC3";
+  else if (s.phase === "climb" && s.slipT < 1.2) hint = "\u8CBC\u5728\u7246\u4E0A\u7684\u624B\u8173\u6ED1\u6389\u4E86";
   else if (s.topTimer > 0) hint = `\u7A69\u4F4F\uFF01${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} \u79D2`;
   else if (s.drag && (s.drag.limb === "lh" || s.drag.limb === "rh")) hint = "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u9032\u8EAB\u9AD4\u65C1\u7684\u865B\u7DDA\u5708 = \u624B\u653E\u4E0B\u4F11\u606F\uFF1B\u653E\u5728\u7246\u9762\u4E0A = \u6490\u7246";
   else if (s.drag) hint = s.phase === "climb" ? "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u5728\u7246\u9762\u4E0A = \u8E22\u7246\uFF0Fflag" : "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230";
   else hint = s.mode === "manual" ? "\u624B\u52D5\u6A21\u5F0F\uFF1A\u62D6\u8EAB\u9AD4\u4E0A\u7684\u5341\u5B57\u79FB\u52D5\u91CD\u5FC3\uFF0C\u518D\u4F38\u624B\u8173" : "\u96D9\u624B\u6293\u4F4F TOP \u9EDE\u7A69\u4F4F 3 \u79D2\u5C31\u5B8C\u6500";
   $("hint").textContent = hint;
+  $("hint").classList.toggle("warn", s.phase === "climb" && s.unstable > 0.08);
   const over = s.phase === "top" || s.phase === "fall";
   $("result").classList.toggle("hidden", !over);
   if (over) {
@@ -136,7 +153,7 @@ function frame(t) {
     acc -= STEP;
     now += STEP;
   }
-  renderer.draw(s, view, now, !!bodyGrab);
+  renderer.draw(s, view, now, !!bodyGrab, showForces);
   const bump = (age, amp) => age >= 0 && age < 0.2 ? Math.sin(age * 90) * amp * (1 - age / 0.2) : 0;
   const shake = s.landT < 0 ? 0 : Math.round(bump(s.landT, 3) + bump(s.landT - CROUCH_T - TOPPLE_T * 0.85, 5));
   cv.style.transform = shake ? `translateY(${shake}px)` : "";

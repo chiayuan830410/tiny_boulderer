@@ -8,6 +8,7 @@ export interface Hold {
   x: number;
   y: number;
   type: HoldType;
+  dir?: number;    // 受力方向（可抓的那一面朝哪裡，度）：0 朝上（預設）、90 朝右、-90 朝左、180 朝下
   start?: boolean; // 起攀點
   top?: boolean;   // Top 點
 }
@@ -15,7 +16,7 @@ export interface Hold {
 export interface Wall {
   width: number;
   height: number;
-  angle: number; // 牆面角度（度）：負的是 slab、0 垂直、正的是外傾。第 3 步才會用到
+  angle: number; // 牆面角度（度）：負的是 slab、0 垂直、正的是外傾
   holds: Hold[];
 }
 

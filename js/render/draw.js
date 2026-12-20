@@ -1,6 +1,6 @@
-import { isHand } from "../core/types.js?v=ad814065e3";
-import { limbSide, twoBone } from "../core/body.js?v=ad814065e3";
-import { CROUCH_T, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=ad814065e3";
+import { isHand } from "../core/types.js?v=c539c78af2";
+import { limbSide, twoBone } from "../core/body.js?v=c539c78af2";
+import { CROUCH_T, GRACE, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=c539c78af2";
 const PPM = 48;
 const GROUND_PX = 12;
 const C = {
@@ -98,8 +98,21 @@ class Renderer {
       x += 4;
     }
   }
+  /** 依岩點的受力方向把圖轉向：0 朝上、90 朝右、-90 朝左、180 朝下 */
+  rows(h) {
+    const src = SPRITES[h.type], d = (Math.round((h.dir ?? 0) / 90) % 4 + 4) % 4, H = src.length, W = src[0].length;
+    if (d === 0) return src;
+    if (d === 2) return src.slice().reverse().map((r) => r.split("").reverse().join(""));
+    const out = [];
+    for (let x = 0; x < W; x++) {
+      let row = "";
+      for (let y = 0; y < H; y++) row += d === 1 ? src[H - 1 - y][x] : src[y][W - 1 - x];
+      out.push(row);
+    }
+    return out;
+  }
   box(h) {
-    const r = SPRITES[h.type];
+    const r = this.rows(h);
     return { w: r[0].length, h: r.length };
   }
   outline(g, s, v, h, col, pad) {
@@ -111,27 +124,28 @@ class Renderer {
     g.fillRect(x + w - 1, y, 1, hh);
   }
   background(s, v, w, h) {
-    const key = `${w}x${h}@${v.x0}`;
+    const key = `${w}x${h}@${v.x0}@${s.wall.angle}`;
     if (this.bg && this.bgKey === key) return this.bg;
     const cv = document.createElement("canvas");
     cv.width = w;
     cv.height = h;
     const g = cv.getContext("2d");
     const wallH = h - GROUND_PX;
-    this.rect(g, 0, 0, w, wallH, C.wall);
+    const a = s.wall.angle, tone = a < 0 ? ["#d9c7a3", "#c9b48c", "#b39c74", "#bfa880"] : a === 0 ? [C.wall, C.wallDark, C.seam, C.nut] : a <= 20 ? ["#bda67f", "#ad966d", "#98825c", "#a38c64"] : ["#a8916b", "#98815b", "#836e4c", "#8e7854"];
+    this.rect(g, 0, 0, w, wallH, tone[0]);
     const panel = Math.round(1.25 * PPM);
     for (let X = 0; X <= s.wall.width * PPM; X += panel) {
       const x = X - Math.round(v.x0 * PPM);
-      this.rect(g, x, 0, 1, wallH, C.seam);
-      this.rect(g, x + 1, 0, 1, wallH, C.wallDark);
+      this.rect(g, x, 0, 1, wallH, tone[2]);
+      this.rect(g, x + 1, 0, 1, wallH, tone[1]);
     }
-    for (let y = wallH - panel; y > 0; y -= panel) this.rect(g, 0, y, w, 1, C.seam);
-    for (let Y = 6; Y < wallH; Y += 12) for (let X = 6; X < s.wall.width * PPM; X += 12) this.rect(g, X - Math.round(v.x0 * PPM), Y, 1, 1, C.nut);
+    for (let y = wallH - panel; y > 0; y -= panel) this.rect(g, 0, y, w, 1, tone[2]);
+    for (let Y = 6; Y < wallH; Y += 12) for (let X = 6; X < s.wall.width * PPM; X += 12) this.rect(g, X - Math.round(v.x0 * PPM), Y, 1, 1, tone[3]);
     this.rect(g, 0, wallH, w, GROUND_PX, C.mat);
     this.rect(g, 0, wallH, w, 2, C.matTop);
     for (const hd of s.wall.holds) {
       const x = this.px(v, hd.x), y = this.py(s, hd.y), b = this.box(hd);
-      this.sprite(g, SPRITES[hd.type], x, y);
+      this.sprite(g, this.rows(hd), x, y);
       if (hd.start) {
         const tx = x + Math.ceil(b.w / 2) + 1, ty = y + Math.floor(b.h / 2);
         for (let i = 0; i < 4; i++) {
@@ -145,6 +159,12 @@ class Renderer {
         this.text(g, "TOP", x - 5, ty, "#fff");
       }
     }
+    this.rect(g, 2, 2, 21, 23, "#1b1f2a");
+    this.rect(g, 3, 21, 19, 2, C.mat);
+    const lean = Math.tan(a * Math.PI / 180);
+    for (let i = 0; i < 17; i++) this.rect(g, Math.round(9 + lean * i), 20 - i, 2, 1, tone[0]);
+    this.rect(g, Math.round(13 + lean * 8), 11, 2, 2, C.hair);
+    this.rect(g, Math.round(13 + lean * 6), 13, 2, 5, C.shirt);
     this.bg = cv;
     this.bgKey = key;
     return cv;
@@ -153,7 +173,7 @@ class Renderer {
     const t = Math.min(1, p / 100), mix = (a, b) => Math.round(a + (b - a) * t);
     return `rgb(${mix(239, 216)},${mix(193, 42)},${mix(154, 42)})`;
   }
-  draw(s, v, t, bodyGrab) {
+  draw(s, v, t, bodyGrab, showForces = false) {
     const g = this.ctx, { w, h } = this.bufferSize(s, v);
     g.drawImage(this.background(s, v, w, h), 0, 0);
     const P = (p) => [this.px(v, p.x), this.py(s, p.y)];
@@ -172,7 +192,10 @@ class Renderer {
         }
       }
     }
-    const j = bodyJoints(s), gy0 = this.py(s, 0) - 1;
+    const jit = s.phase === "climb" && s.unstable > 0 ? Math.round(Math.sin(t * 70) * (1 + s.unstable / GRACE)) : 0;
+    const j0 = bodyJoints(s), sh = (p) => ({ x: p.x + jit / PPM, y: p.y });
+    const j = { ...j0, lh: sh(j0.lh), rh: sh(j0.rh), lf: sh(j0.lf), rf: sh(j0.rf), neck: sh(j0.neck), head: sh(j0.head) }, gy0 = this.py(s, 0) - 1;
+    const pelvis = sh(s.pelvis);
     const ends = { lh: limbEnd(s, "lh", t), rh: limbEnd(s, "rh", t), lf: limbEnd(s, "lf", t), rf: limbEnd(s, "rf", t) };
     for (const l of ["lf", "rf"]) {
       const k = twoBone(j[l], ends[l], 0.43, 0.42, limbSide(l));
@@ -184,7 +207,7 @@ class Renderer {
         this.rect(g, ex - 2, ey + 1, 5, 1, "#8a7650");
       }
     }
-    const [plx, ply] = P(j.lf), [prx, pry] = P(j.rf), [slx, sly] = P(j.lh), [srx, sry] = P(j.rh), [px, py] = P(s.pelvis), [nx, ny] = P(j.neck);
+    const [plx, ply] = P(j.lf), [prx, pry] = P(j.rf), [slx, sly] = P(j.lh), [srx, sry] = P(j.rh), [px, py] = P(pelvis), [nx, ny] = P(j.neck);
     this.line(g, px, py, nx, ny, 5, C.shirt);
     this.line(g, slx, sly, srx, sry, 3, C.shirt);
     this.line(g, plx, ply, prx, pry, 4, C.shorts);
@@ -221,6 +244,24 @@ class Renderer {
     if (s.landT >= 0) {
       dust(s.landT, s.landX, 0.2, 10);
       dust(s.landT - CROUCH_T - TOPPLE_T * 0.85, (s.pelvis.x + j.neck.x) / 2, 0.35, 16);
+    }
+    if (showForces && s.st && s.phase === "climb") {
+      for (const l of ["lh", "rh", "lf", "rf"]) {
+        const f = s.st.force[l], e = s.st.effort[l];
+        if (!f || e === void 0 || s.drag && s.drag.limb === l) continue;
+        const col = e > 0.75 ? "#ff4040" : e > 0.4 ? "#ffb020" : "#4fe08a", [ex, ey] = P(ends[l]);
+        this.line(g, ex, ey, Math.round(ex + f[0] * 30), Math.round(ey - f[1] * 30), 1, col);
+        const r = Math.min(4, Math.round(Math.abs(f[2]) * 8));
+        if (r > 0) {
+          if (f[2] < 0) this.disc(g, ex, ey, r, col);
+          else {
+            this.disc(g, ex, ey, r, col);
+            this.disc(g, ex, ey, Math.max(0, r - 1), "#1b1f2a");
+          }
+        }
+      }
+      const [cx, cy] = P({ x: pelvis.x, y: pelvis.y + 0.15 });
+      this.rect(g, cx - 1, cy - 1, 3, 3, s.st.ok ? "#ffffff" : "#ff4040");
     }
     if (s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) {
       const [tx, ty] = P(s.drag.target);

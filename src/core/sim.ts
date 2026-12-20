@@ -1,22 +1,23 @@
-// 遊戲規則：起攀、移動手腳、體力、完攀、掉落（SPEC 第 4、7、9、13 節）。純邏輯，不碰畫面
+// 遊戲規則：起攀、移動手腳、體力、完攀、掉落（SPEC 第 4、7、9、13、14 節）。純邏輯，不碰畫面
 import { Contact, Hold, LIMBS, Limb, Points, Vec, Wall, isHand } from './types.js';
-import { ARM, autoPelvis, dist, jointsOf, limbSide, project, reachFrom } from './body.js';
-import { HOLD_DIFF } from './wall.js';
+import { ARM, LEG, autoPelvis, autoTarget, dist, jointsOf, limbSide, project, reachFrom } from './body.js';
+import { COM_UP, Statics, Support, solveStatics } from './statics.js';
 
 export const SNAP = 0.14;          // 放開時離岩點多近會吸附
 export const TOP_HOLD_SECONDS = 3; // 完攀要穩住幾秒
 export const SHAKE_R = 0.36;       // 「手放下休息」那個圈的半徑
 
-// 體力數值（SPEC 13.6）
-const SHARE_BY_FEET = [1, 0.55, 0.35]; // 0／1／2 隻腳踩著時，手承受的體重比例
-const WALL_FOOT = 0.25;                // 貼牆的腳算幾隻腳（垂直牆）
-const WALL_HAND_RECOVER = 2;
-const PUMP_K = 16;
-const PUMP_RECOVER = 0.9;
-const SHAKE_RECOVER = 7;
-const DRAG_RECOVER = 2;
-const STAMINA_PER_SEC = 0.5;
+// 體力數值（SPEC 14.5）
+const PUMP_K = 20;           // pump 每秒 = PUMP_K × 出力比例^1.5 × 彎臂 × 疲勞 − 回復
+const PUMP_RECOVER = 1.0;
+const SHAKE_RECOVER = 7;     // 手放下休息時每秒回復
+const DRAG_RECOVER = 2;      // 手拖在半空時每秒回復
+const STAMINA_PER_SEC = 0.4;
 const STAMINA_PER_MOVE = 1.2;
+const STAMINA_LEGS = 1.0;    // 腳的平均出力比例 × 這個數 = 每秒額外扣的總體力
+const RISE_STAMINA = 5;      // 重心每上升 1 公尺扣多少總體力
+const RISE_PUMP = 25;        // 重心上升時手額外漲的 pump
+export const GRACE = 0.5;    // 撐不住之後的緩衝秒數
 
 export type Phase = 'pre' | 'climb' | 'top' | 'falling' | 'fall'; // falling = 掉落動畫中，fall = 動畫播完、顯示結束畫面
 export type Mode = 'auto' | 'manual';
@@ -37,7 +38,13 @@ export interface State {
   attempts: number;
   moves: number;
   fallReason: string;
-  load: { lh: number; rh: number }; // 每隻手目前承受的體重比例（給畫面顯示用）
+  st: Statics | null;  // 目前姿勢的靜力平衡結果（起攀前是 null）
+  unstable: number;    // 已經連續撐不住幾秒
+  goal: Vec;           // 自動模式：身體想移過去的位置
+  goalOk: boolean;     // 移到那個位置後撐不撐得住
+  goalKey: string;
+  stKey: string;
+  slipT: number;       // 上次有手腳從牆面滑掉是幾秒前（給畫面提示用）
   fallT: number;   // 掉落動畫播了幾秒
   fallVy: number;  // 掉落速度（公尺／秒）
   landT: number;   // 落地後過了幾秒；還沒落地是 -1
@@ -52,7 +59,7 @@ export function newState(wall: Wall, mode: Mode = 'auto', attempts = 0): State {
     contacts: { lh: { kind: 'free' }, rh: { kind: 'free' }, lf: { kind: 'ground', x: cx - 0.15 }, rf: { kind: 'ground', x: cx + 0.15 } },
     pelvis: { x: cx, y: 0.82 }, drag: null,
     pump: { lh: 0, rh: 0 }, stamina: 100, time: 0, topTimer: 0, attempts, moves: 0, fallReason: '',
-    load: { lh: 0, rh: 0 }, fallT: 0, fallVy: 0, landT: -1, landX: 0, fallDir: 1,
+    st: null, unstable: 0, goal: { x: cx, y: 0.82 }, goalOk: true, goalKey: '', stKey: '', slipT: 9, fallT: 0, fallVy: 0, landT: -1, landX: 0, fallDir: 1,
   };
   s.pelvis = autoPelvis(attached(s)).p;
   return s;
@@ -130,8 +137,11 @@ const handsOnHolds = (s: State): Limb[] => (['lh', 'rh'] as Limb[]).filter(l => 
 export function canPick(s: State, limb: Limb): boolean {
   if (s.phase !== 'pre' && s.phase !== 'climb') return false;
   if (s.drag) return false;
-  // 牆上只剩這一隻手抓著時拿不起來
-  if (s.phase === 'climb' && isHand(limb) && s.contacts[limb].kind === 'hold' && handsOnHolds(s).length === 1) return false;
+  // 牆上只剩這一隻手抓著時拿不起來——除非算出來放掉它也站得住（例如 slab 上雙腳踩穩）
+  if (s.phase === 'climb' && isHand(limb) && s.contacts[limb].kind === 'hold' && handsOnHolds(s).length === 1) {
+    const pts = attached(s); delete pts[limb];
+    if (!bestPelvis(s, pts, pts, s.pelvis).st.ok) return false;
+  }
   return true;
 }
 
@@ -186,24 +196,63 @@ export function setMode(s: State, m: Mode): void {
   s.mode = m;
 }
 
-/** 每隻手承受的體重比例 */
-function handLoads(s: State, pts: Points): { lh: number; rh: number } {
-  const out = { lh: 0, rh: 0 };
-  const hs = (['lh', 'rh'] as const).filter(l => pts[l] && s.contacts[l].kind === 'hold');
-  if (!hs.length) return out;
-  const fs = (['lf', 'rf'] as const).filter(l => pts[l]);
-  const n = fs.reduce((a, l) => a + (s.contacts[l].kind === 'wall' ? WALL_FOOT : 1), 0), lo0 = Math.floor(n), hi0 = Math.min(2, lo0 + 1);
-  let share = SHARE_BY_FEET[lo0] + (SHARE_BY_FEET[hi0] - SHARE_BY_FEET[lo0]) * (n - lo0);
-  if (fs.length) {
-    const xs = fs.map(l => pts[l]!.x);
-    const lo = Math.min(...xs) - 0.15, hi = Math.max(...xs) + 0.15;
-    const off = Math.max(0, lo - s.pelvis.x, s.pelvis.x - hi);
-    share = Math.min(1, share + off * 0.8);
+/** 這個姿勢的支點清單（給靜力平衡用）。pts 是撐著身體的手腳位置 */
+export function supportsOf(s: State, pelvis: Vec, pts: Points, kin: Points = pts): Support[] {
+  const j = jointsOf(pelvis, kin), out: Support[] = [];
+  for (const l of LIMBS) {
+    const p = pts[l], c = s.contacts[l];
+    if (!p) continue;
+    const legExt = Math.min(1, dist(j[l], p) / LEG);
+    if (c.kind === 'hold') {
+      const h = holdOf(s, c.id);
+      out.push(isHand(l) ? { limb: l, x: p.x, y: p.y, kind: 'hand', type: h.type, dir: h.dir } : { limb: l, x: p.x, y: p.y, kind: 'foot', legExt });
+    } else if (c.kind === 'wall') out.push({ limb: l, x: p.x, y: p.y, kind: isHand(l) ? 'handWall' : 'footWall', legExt });
   }
-  const w = hs.map(l => 1 / (Math.abs(pts[l]!.x - s.pelvis.x) + 0.15));
-  const sum = w.reduce((a, b) => a + b, 0);
-  hs.forEach((l, i) => { out[l] = (share * w[i]) / sum; });
   return out;
+}
+
+/** 身體在這個位置時的靜力平衡 */
+export function staticsAt(s: State, pelvis: Vec, pts: Points, kin: Points = pts): Statics {
+  return solveStatics(supportsOf(s, pelvis, pts, kin), pelvis.x, pelvis.y + COM_UP, s.wall.angle);
+}
+
+/** 彎臂係數：手臂伸直最省力，越彎越費力 */
+function bendOf(pelvis: Vec, kin: Points, limb: Limb, p: Vec): number {
+  const ext = Math.min(1, dist(jointsOf(pelvis, kin)[limb], p) / ARM);
+  return 1 + 1.8 * Math.max(0, 0.92 - ext);
+}
+
+/** 這個位置有多費力（越小越好）；撐不住的位置給很大的值 */
+function costAt(s: State, pelvis: Vec, pts: Points, kin: Points, st: Statics): number {
+  if (!st.ok) return 50 + st.residual * 100 + st.overload * 100;
+  let c = 0;
+  for (const l of LIMBS) {
+    const e = st.effort[l];
+    if (e === undefined) continue;
+    c += isHand(l) ? Math.pow(e, 1.5) * bendOf(pelvis, kin, l, pts[l]!) : 0.3 * e * e;
+  }
+  return c;
+}
+
+/**
+ * 在搆得到的範圍內找最省力的身體位置（自動模式用）。
+ * pts：撐著身體的手腳；kin：身體必須搆得到的所有位置（拖曳中的那一肢也算）；prev：目前的位置（差不多省力時就不亂動）
+ */
+export function bestPelvis(s: State, pts: Points, kin: Points, prev: Vec): { p: Vec; st: Statics } {
+  const base = autoTarget(kin);
+  let best: { p: Vec; st: Statics } | null = null, bestCost = Infinity;
+  const tryAt = (q: Vec): void => {
+    const pr = project(q, kin);
+    if (pr.err > 0.015) return;
+    const st = staticsAt(s, pr.p, pts, kin);
+    const c = costAt(s, pr.p, pts, kin, st) + 0.15 * dist(pr.p, prev);
+    if (c < bestCost) { bestCost = c; best = { p: pr.p, st }; }
+  };
+  tryAt(prev);
+  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) tryAt({ x: base.x + dx * 0.12, y: base.y + dy * 0.12 });
+  if (best) return best;
+  const p = project(base, kin).p;
+  return { p, st: staticsAt(s, p, pts, kin) };
 }
 
 const GRAVITY = 9.8;
@@ -266,41 +315,73 @@ export function step(s: State, dt: number): void {
   if (s.phase === 'falling') return stepFall(s, dt);
   if (s.phase === 'fall') return;
   // 身體位置
-  const pts = attached(s);
+  const pts = attached(s), y0 = s.pelvis.y;
+  if (s.phase !== 'climb') { // 起攀前站在地上：不用算平衡
+    if (s.mode === 'auto') {
+      const withDrag: Points = { ...pts };
+      if (s.drag && canReach(s, s.drag.limb, s.drag.target)) withDrag[s.drag.limb] = s.drag.target;
+      const target = autoPelvis(withDrag).p, k = Math.min(1, dt * 10);
+      s.pelvis = project({ x: s.pelvis.x + (target.x - s.pelvis.x) * k, y: s.pelvis.y + (target.y - s.pelvis.y) * k }, pts).p;
+    } else s.pelvis = project(s.pelvis, pts).p;
+    s.st = null; s.unstable = 0;
+    return;
+  }
+  let approaching = false;
+  const sig = LIMBS.map(l => { const c = s.contacts[l]; return c.kind === 'hold' ? 'h' + c.id : c.kind === 'wall' ? `w${c.x.toFixed(2)},${c.y.toFixed(2)}` : c.kind[0]; }).join('|') + '|' + (s.drag ? s.drag.limb : '') + '|' + s.wall.angle;
   if (s.mode === 'auto') {
-    const withDrag: Points = { ...pts };
-    if (s.drag && canReach(s, s.drag.limb, s.drag.target)) withDrag[s.drag.limb] = s.drag.target;
-    const target = autoPelvis(withDrag).p;
-    const k = Math.min(1, dt * 10);
-    s.pelvis = project({ x: s.pelvis.x + (target.x - s.pelvis.x) * k, y: s.pelvis.y + (target.y - s.pelvis.y) * k }, pts).p;
+    // 手腳位置一變（或拖曳的手腳移動了一段），重新找最省力的身體位置
+    const kin: Points = { ...pts };
+    let key = sig;
+    if (s.drag && canReach(s, s.drag.limb, s.drag.target)) { kin[s.drag.limb] = s.drag.target; key += `|${(s.drag.target.x / 0.08) | 0},${(s.drag.target.y / 0.08) | 0}`; }
+    if (key !== s.goalKey) { const g = bestPelvis(s, pts, kin, s.pelvis); s.goal = g.p; s.goalOk = g.st.ok; s.goalKey = key; }
+    const k = Math.min(1, dt * 10), d0 = dist(s.pelvis, s.goal);
+    s.pelvis = project({ x: s.pelvis.x + (s.goal.x - s.pelvis.x) * k, y: s.pelvis.y + (s.goal.y - s.pelvis.y) * k }, pts).p;
+    const d1 = dist(s.pelvis, s.goal);
+    approaching = s.goalOk && d1 > 0.03 && d1 < d0 - 1e-4; // 身體正移往撐得住的位置
   } else {
     s.pelvis = project(s.pelvis, pts).p;
+    s.goal = s.pelvis; s.goalKey = '';
   }
-  if (s.phase !== 'climb') { s.load = { lh: 0, rh: 0 }; return; }
+
+  // 靜力平衡：算出每個支點的出力
+  const stKey = sig + `|${Math.round(s.pelvis.x * 200)},${Math.round(s.pelvis.y * 200)}`;
+  if (stKey !== s.stKey || !s.st) { s.st = staticsAt(s, s.pelvis, pts); s.stKey = stKey; }
+  const st = s.st;
 
   s.time += dt;
-  s.stamina = Math.max(0, s.stamina - STAMINA_PER_SEC * dt);
+  s.slipT += dt;
+  const rise = Math.max(0, s.pelvis.y - y0);
+  const feetE = (['lf', 'rf'] as const).map(l => st.effort[l] ?? 0);
+  s.stamina = Math.max(0, s.stamina - (STAMINA_PER_SEC + STAMINA_LEGS * (feetE[0] + feetE[1]) / 2) * dt - RISE_STAMINA * rise);
   const fatigue = 1 + (1 - s.stamina / 100) * 0.8;
   const recover = PUMP_RECOVER * (0.4 + 0.6 * (s.stamina / 100));
-  const loads = handLoads(s, pts);
-  s.load = loads;
-  const joints = jointsOf(s.pelvis, pts);
   for (const l of ['lh', 'rh'] as const) {
     const c = s.contacts[l];
     let rate: number;
     if (s.drag && s.drag.limb === l) rate = -DRAG_RECOVER;
-    else if (c.kind === 'wall') rate = -WALL_HAND_RECOVER;
-    else if (c.kind !== 'hold') rate = -SHAKE_RECOVER;
+    else if (c.kind === 'free') rate = -SHAKE_RECOVER;
     else {
-      const ext = Math.min(1, dist(joints[l], pts[l]!) / ARM);
-      const bend = 1 + 1.8 * Math.max(0, 0.92 - ext);
-      rate = PUMP_K * loads[l] * HOLD_DIFF[holdOf(s, c.id).type] * bend * fatigue - recover;
+      const e = Math.min(1.5, st.effort[l] ?? 0);
+      rate = PUMP_K * Math.pow(e, 1.5) * bendOf(s.pelvis, pts, l, pts[l]!) * fatigue - recover;
+      s.pump[l] += RISE_PUMP * rise * e;
     }
     s.pump[l] = Math.max(0, Math.min(100, s.pump[l] + rate * dt));
     if (s.pump[l] >= 100 && c.kind === 'hold' && !(s.drag && s.drag.limb === l)) s.contacts[l] = { kind: 'free' }; // pump 爆了，脫手
   }
   if (s.stamina <= 0) return fall(s, '體力耗盡');
-  if ((['lh', 'rh'] as Limb[]).every(l => s.contacts[l].kind !== 'hold')) return fall(s, '前臂 pump 爆了，脫手');
+
+  // 撐不住：先給緩衝，再讓貼在空牆上的手腳滑掉，還是不行就掉落（SPEC 14.5）
+  s.unstable = st.ok || approaching ? 0 : s.unstable + dt; // 身體正移往撐得住的位置時不算
+  if (s.unstable >= GRACE) {
+    const onWall = LIMBS.filter(l => s.contacts[l].kind === 'wall' && !(s.drag && s.drag.limb === l));
+    if (onWall.length) {
+      for (const l of onWall) s.contacts[l] = { kind: 'free' };
+      s.unstable = 0; s.slipT = 0;
+    } else {
+      const noHands = (['lh', 'rh'] as Limb[]).every(l => st.effort[l] === undefined || s.contacts[l].kind !== 'hold');
+      return fall(s, noHands ? '雙手都沒抓著' : s.pump.lh >= 100 || s.pump.rh >= 100 ? '前臂 pump 爆了，脫手' : st.overload > 0.02 && st.residual < 0.05 ? '撐不住體重' : '失去平衡，被甩下來');
+    }
+  }
 
   // 完攀：雙手都在 Top 點上穩住
   const onTop = (['lh', 'rh'] as Limb[]).every(l => { const c = s.contacts[l]; return c.kind === 'hold' && !!holdOf(s, c.id).top && !(s.drag && s.drag.limb === l); });

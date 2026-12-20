@@ -1,7 +1,7 @@
 // 畫面：低解析度畫布 + 整數倍放大 = 像素風。牆和岩點先畫成一張底圖，角色每一格用程式畫（SPEC 第 12、13.3 節）
 import { Hold, HoldType, Limb, Vec, isHand } from '../core/types.js';
 import { limbSide, twoBone } from '../core/body.js';
-import { CROUCH_T, SHAKE_R, State, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from '../core/sim.js';
+import { CROUCH_T, GRACE, SHAKE_R, State, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from '../core/sim.js';
 
 export const PPM = 48;      // 1 公尺 = 48 像素
 export const GROUND_PX = 12;
@@ -77,7 +77,16 @@ export class Renderer {
     for (const ch of str) { const f = FONT[ch]; if (f) for (let r = 0; r < 5; r++) for (let c = 0; c < 3; c++) if (f[r][c] === '#') g.fillRect(x + c, y + r, 1, 1); x += 4; }
   }
 
-  private box(h: Hold): { w: number; h: number } { const r = SPRITES[h.type]; return { w: r[0].length, h: r.length }; }
+  /** 依岩點的受力方向把圖轉向：0 朝上、90 朝右、-90 朝左、180 朝下 */
+  private rows(h: Hold): string[] {
+    const src = SPRITES[h.type], d = (((Math.round((h.dir ?? 0) / 90) % 4) + 4) % 4), H = src.length, W = src[0].length;
+    if (d === 0) return src;
+    if (d === 2) return src.slice().reverse().map(r => r.split('').reverse().join(''));
+    const out: string[] = [];
+    for (let x = 0; x < W; x++) { let row = ''; for (let y = 0; y < H; y++) row += d === 1 ? src[H - 1 - y][x] : src[y][W - 1 - x]; out.push(row); }
+    return out;
+  }
+  private box(h: Hold): { w: number; h: number } { const r = this.rows(h); return { w: r[0].length, h: r.length }; }
 
   private outline(g: CanvasRenderingContext2D, s: State, v: View, h: Hold, col: string, pad: number): void {
     const b = this.box(h), x = this.px(v, h.x) - Math.floor(b.w / 2) - pad, y = this.py(s, h.y) - Math.floor(b.h / 2) - pad, w = b.w + pad * 2, hh = b.h + pad * 2;
@@ -86,21 +95,23 @@ export class Renderer {
   }
 
   private background(s: State, v: View, w: number, h: number): HTMLCanvasElement {
-    const key = `${w}x${h}@${v.x0}`;
+    const key = `${w}x${h}@${v.x0}@${s.wall.angle}`;
     if (this.bg && this.bgKey === key) return this.bg;
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
     const g = cv.getContext('2d')!;
     const wallH = h - GROUND_PX;
-    this.rect(g, 0, 0, w, wallH, C.wall);
+    // 牆面顏色隨角度變：slab 較亮、外傾較暗
+    const a = s.wall.angle, tone = a < 0 ? ['#d9c7a3', '#c9b48c', '#b39c74', '#bfa880'] : a === 0 ? [C.wall, C.wallDark, C.seam, C.nut] : a <= 20 ? ['#bda67f', '#ad966d', '#98825c', '#a38c64'] : ['#a8916b', '#98815b', '#836e4c', '#8e7854'];
+    this.rect(g, 0, 0, w, wallH, tone[0]);
     // 木板的接縫和螺絲孔
     const panel = Math.round(1.25 * PPM);
-    for (let X = 0; X <= s.wall.width * PPM; X += panel) { const x = X - Math.round(v.x0 * PPM); this.rect(g, x, 0, 1, wallH, C.seam); this.rect(g, x + 1, 0, 1, wallH, C.wallDark); }
-    for (let y = wallH - panel; y > 0; y -= panel) this.rect(g, 0, y, w, 1, C.seam);
-    for (let Y = 6; Y < wallH; Y += 12) for (let X = 6; X < s.wall.width * PPM; X += 12) this.rect(g, X - Math.round(v.x0 * PPM), Y, 1, 1, C.nut);
+    for (let X = 0; X <= s.wall.width * PPM; X += panel) { const x = X - Math.round(v.x0 * PPM); this.rect(g, x, 0, 1, wallH, tone[2]); this.rect(g, x + 1, 0, 1, wallH, tone[1]); }
+    for (let y = wallH - panel; y > 0; y -= panel) this.rect(g, 0, y, w, 1, tone[2]);
+    for (let Y = 6; Y < wallH; Y += 12) for (let X = 6; X < s.wall.width * PPM; X += 12) this.rect(g, X - Math.round(v.x0 * PPM), Y, 1, 1, tone[3]);
     this.rect(g, 0, wallH, w, GROUND_PX, C.mat); this.rect(g, 0, wallH, w, 2, C.matTop);
     for (const hd of s.wall.holds) {
       const x = this.px(v, hd.x), y = this.py(s, hd.y), b = this.box(hd);
-      this.sprite(g, SPRITES[hd.type], x, y);
+      this.sprite(g, this.rows(hd), x, y);
       if (hd.start) { // 起攀點：兩條白色膠帶
         const tx = x + Math.ceil(b.w / 2) + 1, ty = y + Math.floor(b.h / 2);
         for (let i = 0; i < 4; i++) { this.rect(g, tx + i, ty - i, 1, 1, '#fff'); this.rect(g, tx + 3 + i, ty - i, 1, 1, '#fff'); }
@@ -110,6 +121,11 @@ export class Renderer {
         this.rect(g, x - 7, ty - 1, 15, 7, '#d22b2b'); this.text(g, 'TOP', x - 5, ty, '#fff');
       }
     }
+    // 左上角：牆面的側面剖面（人在右邊）
+    this.rect(g, 2, 2, 21, 23, '#1b1f2a'); this.rect(g, 3, 21, 19, 2, C.mat);
+    const lean = Math.tan((a * Math.PI) / 180);
+    for (let i = 0; i < 17; i++) this.rect(g, Math.round(9 + lean * i), 20 - i, 2, 1, tone[0]);
+    this.rect(g, Math.round(13 + lean * 8), 11, 2, 2, C.hair); this.rect(g, Math.round(13 + lean * 6), 13, 2, 5, C.shirt);
     this.bg = cv; this.bgKey = key;
     return cv;
   }
@@ -119,7 +135,7 @@ export class Renderer {
     return `rgb(${mix(0xef, 0xd8)},${mix(0xc1, 0x2a)},${mix(0x9a, 0x2a)})`;
   }
 
-  draw(s: State, v: View, t: number, bodyGrab: boolean): void {
+  draw(s: State, v: View, t: number, bodyGrab: boolean, showForces = false): void {
     const g = this.ctx, { w, h } = this.bufferSize(s, v);
     g.drawImage(this.background(s, v, w, h), 0, 0);
     const P = (p: Vec): [number, number] => [this.px(v, p.x), this.py(s, p.y)];
@@ -139,7 +155,11 @@ export class Renderer {
     }
 
     // 角色
-    const j = bodyJoints(s), gy0 = this.py(s, 0) - 1;
+    // 撐不住的時候身體會抖，越接近掉落抖越大
+    const jit = s.phase === 'climb' && s.unstable > 0 ? Math.round(Math.sin(t * 70) * (1 + s.unstable / GRACE)) : 0;
+    const j0 = bodyJoints(s), sh = (p: Vec): Vec => ({ x: p.x + jit / PPM, y: p.y });
+    const j = { ...j0, lh: sh(j0.lh), rh: sh(j0.rh), lf: sh(j0.lf), rf: sh(j0.rf), neck: sh(j0.neck), head: sh(j0.head) }, gy0 = this.py(s, 0) - 1;
+    const pelvis = sh(s.pelvis);
     const ends: Record<Limb, Vec> = { lh: limbEnd(s, 'lh', t), rh: limbEnd(s, 'rh', t), lf: limbEnd(s, 'lf', t), rf: limbEnd(s, 'rf', t) };
     for (const l of ['lf', 'rf'] as const) {
       const k = twoBone(j[l], ends[l], 0.43, 0.42, limbSide(l));
@@ -148,7 +168,7 @@ export class Renderer {
       this.rect(g, ex - 1, Math.min(ey, gy0) - 1, 3, 2, C.shoe);
       if (s.contacts[l].kind === 'wall' && !(s.drag && s.drag.limb === l)) { this.rect(g, ex - 2, ey + 1, 5, 1, '#8a7650'); } // 貼牆的腳：鞋底的擦痕
     }
-    const [plx, ply] = P(j.lf), [prx, pry] = P(j.rf), [slx, sly] = P(j.lh), [srx, sry] = P(j.rh), [px, py] = P(s.pelvis), [nx, ny] = P(j.neck);
+    const [plx, ply] = P(j.lf), [prx, pry] = P(j.rf), [slx, sly] = P(j.lh), [srx, sry] = P(j.rh), [px, py] = P(pelvis), [nx, ny] = P(j.neck);
     this.line(g, px, py, nx, ny, 5, C.shirt);
     this.line(g, slx, sly, srx, sry, 3, C.shirt);
     this.line(g, plx, ply, prx, pry, 4, C.shorts);
@@ -174,6 +194,19 @@ export class Renderer {
       for (let i = 0; i < n; i++) { const sd = i % 2 ? 1 : -1, sp = 0.25 + (i * 0.37) % 0.5; g.fillRect(this.px(v, cx + sd * (spread + sp * k)), gy - 1 - Math.round(Math.sin(k * Math.PI) * (2 + (i % 4) * 2)), k < 0.5 ? 2 : 1, k < 0.5 ? 2 : 1); }
     };
     if (s.landT >= 0) { dust(s.landT, s.landX, 0.2, 10); dust(s.landT - CROUCH_T - TOPPLE_T * 0.85, (s.pelvis.x + j.neck.x) / 2, 0.35, 16); }
+    // 受力顯示：每個支點畫出牆面上的力（方向和大小），顏色是出力比例；圓點大小是往牆裡拉（實心）或往牆外推（空心）
+    if (showForces && s.st && s.phase === 'climb') {
+      for (const l of ['lh', 'rh', 'lf', 'rf'] as const) {
+        const f = s.st.force[l], e = s.st.effort[l];
+        if (!f || e === undefined || (s.drag && s.drag.limb === l)) continue;
+        const col = e > 0.75 ? '#ff4040' : e > 0.4 ? '#ffb020' : '#4fe08a', [ex, ey] = P(ends[l]);
+        this.line(g, ex, ey, Math.round(ex + f[0] * 30), Math.round(ey - f[1] * 30), 1, col);
+        const r = Math.min(4, Math.round(Math.abs(f[2]) * 8));
+        if (r > 0) { if (f[2] < 0) this.disc(g, ex, ey, r, col); else { this.disc(g, ex, ey, r, col); this.disc(g, ex, ey, Math.max(0, r - 1), '#1b1f2a'); } }
+      }
+      const [cx, cy] = P({ x: pelvis.x, y: pelvis.y + 0.15 });
+      this.rect(g, cx - 1, cy - 1, 3, 3, s.st.ok ? '#ffffff' : '#ff4040'); // 重心
+    }
     if (s.drag && !canReach(s, s.drag.limb, s.drag.target) && !nearestHold(s, s.drag.limb, s.drag.target)) { // 拖到搆不到的地方：紅叉
       const [tx, ty] = P(s.drag.target);
       for (let i = -2; i <= 2; i++) { this.rect(g, tx + i, ty + i, 1, 1, '#ff4040'); this.rect(g, tx + i, ty - i, 1, 1, '#ff4040'); }

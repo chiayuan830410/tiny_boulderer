@@ -92,6 +92,18 @@ try {
   await pg.screenshot({ path: OUT + '/tb_5_result.png' });
   await pg.click('#btnAgain');
   check('再爬一次會回到起攀前', await pg.evaluate(() => __tb.s.phase === 'pre' && __tb.s.attempts === 2));
+  // 牆面角度、受力顯示
+  await pg.click('#btnAngle'); await pg.click('#btnAngle'); await pg.waitForTimeout(150);
+  check('切換牆面角度：垂直 → 外傾 20° → 外傾 35°，嘗試次數歸零', await pg.evaluate(() => __tb.s.wall.angle === 35 && __tb.s.attempts === 0 && document.querySelector('#btnAngle').textContent.includes('35')));
+  await pg.click('#btnForce');
+  for (const m of route.start) await move(pg, m);
+  await pg.waitForTimeout(600);
+  check('外傾 35° 起攀後有算出每個支點的力', await pg.evaluate(() => __tb.s.phase === 'climb' && __tb.s.st && __tb.s.st.ok && __tb.s.st.effort.lh > 0.1));
+  await pg.screenshot({ path: OUT + '/tb_8_forces35.png' });
+  const e0 = await pg.evaluate(() => __tb.s.st.effort.lh + __tb.s.st.effort.rh);
+  await grab(pg, 'lf'); await drop(pg, 1.2, 0.9); await grab(pg, 'rf'); await drop(pg, 2.9, 0.9);
+  await pg.waitForTimeout(450); await pg.screenshot({ path: OUT + '/tb_9_smear35.png' });
+  check('外傾 35° 雙腳改踩空牆：手的出力變大很多', await pg.evaluate(e => __tb.s.phase === 'climb' && __tb.s.st.effort.lh + __tb.s.st.effort.rh > e * 1.5, e0), await pg.evaluate(() => JSON.stringify(__tb.s.st.effort)));
 
   const ph = await open('phone', { width: 390, height: 780 }, true);
   check('手機直拿只顯示路線附近 2.4 公尺寬', await ph.evaluate(() => __tb.view.w === 2.4 && document.querySelector('#cv').width === 115));

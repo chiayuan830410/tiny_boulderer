@@ -1,0 +1,131 @@
+const HAND = {
+  jug: { mu: 1, pullIn: 2, max: 1.2 },
+  edge: { mu: 0.5, pullIn: 1, max: 0.9 },
+  pocket: { mu: 0.6, pullIn: 1.2, max: 0.8 },
+  pinch: { mu: 0.6, pullIn: 1.2, max: 0.7 },
+  crimp: { mu: 0.4, pullIn: 0.9, max: 0.7 },
+  sloper: { mu: 0.5, pullIn: 0.25, max: 0.6 }
+};
+const FOOT_MU = 0.8, FOOT_HOOK = 0.3, FOOT_MAX = 2;
+const WALL_FOOT_MU = 0.7, WALL_HAND_MU = 0.5, WALL_HAND_MAX = 0.6;
+const HOLD_Z = 0.05;
+const ZC_MIN = 0.15, ZC_MAX = 0.65;
+const COM_UP = 0.15;
+const TOL = 0.03;
+function maxForce(s) {
+  if (s.kind === "hand") return HAND[s.type ?? "edge"].max;
+  if (s.kind === "handWall") return WALL_HAND_MAX;
+  return FOOT_MAX * Math.max(0.15, Math.min(1, ((s.legExt ?? 1) - 0.28) / 0.4));
+}
+function rays(s) {
+  if (s.kind === "footWall" || s.kind === "handWall") {
+    const m = (s.kind === "footWall" ? WALL_FOOT_MU : WALL_HAND_MU) / Math.SQRT2;
+    return [[m, m, 1], [-m, m, 1], [m, -m, 1], [-m, -m, 1]];
+  }
+  if (s.kind === "foot") return [[FOOT_MU, 1, -FOOT_HOOK], [-FOOT_MU, 1, -FOOT_HOOK], [FOOT_MU, 1, 1], [-FOOT_MU, 1, 1], [0, 0, 1]];
+  const type = s.type ?? "edge", h = HAND[type];
+  const a = (s.dir ?? 0) * Math.PI / 180, d = [Math.sin(a), Math.cos(a)], t = [Math.cos(a), -Math.sin(a)];
+  const mk = (da, ta, z) => [d[0] * da + t[0] * ta, d[1] * da + t[1] * ta, z];
+  if (type === "pinch") return [mk(0.6, 1, -h.pullIn), mk(0.6, -1, -h.pullIn), mk(0.6, 1, 0.3), mk(0.6, -1, 0.3)];
+  return [mk(1, h.mu, -h.pullIn), mk(1, -h.mu, -h.pullIn), mk(1, h.mu, 0.5), mk(1, -h.mu, 0.5)];
+}
+function solveStatics(sup, cx, cy, angle) {
+  const th = angle * Math.PI / 180, cg = Math.cos(th), sg = Math.sin(th);
+  const cols = [], owner = [], dirs = [];
+  sup.forEach((s, i) => {
+    const rx = s.x - cx, ry = s.y - cy, rz = s.kind === "footWall" || s.kind === "handWall" ? 0 : HOLD_Z;
+    for (const g of rays(s)) {
+      cols.push([g[0], g[1], g[2], ry * g[2] - rz * g[1], rz * g[0] - rx * g[2], rx * g[1] - ry * g[0]]);
+      owner.push(i);
+      dirs.push(g);
+    }
+  });
+  const nR = cols.length, iHip = nR, iZ = nR + 1, n = nR + 2;
+  cols.push([0, 0, 1, 0, 0, 0]);
+  cols.push([0, 0, 0, cg, 0, 0]);
+  const b = [0, cg, -sg, -ZC_MIN * cg, 0, 0];
+  const hi = new Float64Array(n).fill(10);
+  hi[iZ] = ZC_MAX - ZC_MIN;
+  const fmax = sup.map(maxForce), w = fmax.map((f) => 1 / (f * f));
+  const RHO = 30, A = new Float64Array(n * 6);
+  for (let j = 0; j < n; j++) for (let k = 0; k < 6; k++) A[j * 6 + k] = cols[j][k];
+  const AtA = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    let v = 0;
+    for (let k = 0; k < 6; k++) v += A[i * 6 + k] * A[j * 6 + k];
+    AtA[i * n + j] = v * RHO;
+  }
+  const Q = new Float64Array(n * n), x = new Float64Array(n), c = new Float64Array(n), u = new Float64Array(6), r = new Float64Array(6);
+  let force = [], effort = [], res = 1;
+  for (let round = 0; round < 4; round++) {
+    Q.set(AtA);
+    for (let i = 0; i < nR; i++) for (let j = 0; j < nR; j++) if (owner[i] === owner[j]) Q[i * n + j] += w[owner[i]] * (dirs[i][0] * dirs[j][0] + dirs[i][1] * dirs[j][1] + dirs[i][2] * dirs[j][2]);
+    Q[iHip * n + iHip] += 0.05;
+    for (let i = 0; i < n; i++) Q[i * n + i] += 1e-6;
+    x.fill(0);
+    u.fill(0);
+    for (let outer = 0; outer < 40; outer++) {
+      for (let j = 0; j < n; j++) {
+        let v = 0;
+        for (let k = 0; k < 6; k++) v += A[j * 6 + k] * (b[k] - u[k]);
+        c[j] = v * RHO;
+      }
+      for (let sweep = 0; sweep < 25; sweep++) {
+        let moved = 0;
+        for (let j = 0; j < n; j++) {
+          let g = -c[j];
+          const row = j * n;
+          for (let k = 0; k < n; k++) g += Q[row + k] * x[k];
+          const nx = Math.max(0, Math.min(hi[j], x[j] - g / Q[row + j]));
+          moved = Math.max(moved, Math.abs(nx - x[j]));
+          x[j] = nx;
+        }
+        if (moved < 1e-7) break;
+      }
+      let rr = 0, du = 0;
+      for (let k = 0; k < 6; k++) {
+        let v = -b[k];
+        for (let j = 0; j < n; j++) v += A[j * 6 + k] * x[j];
+        r[k] = v;
+        u[k] += v;
+        rr += v * v;
+        du = Math.max(du, Math.abs(v));
+      }
+      res = Math.sqrt(rr);
+      if (du < 1e-5) break;
+    }
+    force = sup.map(() => [0, 0, 0]);
+    for (let j = 0; j < nR; j++) {
+      const f = force[owner[j]];
+      f[0] += dirs[j][0] * x[j];
+      f[1] += dirs[j][1] * x[j];
+      f[2] += dirs[j][2] * x[j];
+    }
+    effort = force.map((f, i) => Math.hypot(f[0], f[1], f[2]) / fmax[i]);
+    let over = false;
+    effort.forEach((e, i) => {
+      if (e > 1.001) {
+        w[i] *= (e * 1.4) ** 2;
+        over = true;
+      }
+    });
+    if (!over || res > TOL) break;
+  }
+  const overload = Math.max(0, ...effort.map((e) => e - 1));
+  const out = { ok: res <= TOL && overload <= 0.02, residual: res, overload, zc: ZC_MIN + x[iZ], force: {}, effort: {} };
+  sup.forEach((s, i) => {
+    out.force[s.limb] = force[i];
+    out.effort[s.limb] = effort[i];
+  });
+  return out;
+}
+export {
+  COM_UP,
+  HAND,
+  HOLD_Z,
+  ZC_MAX,
+  ZC_MIN,
+  maxForce,
+  solveStatics
+};
+//# sourceMappingURL=statics.js.map

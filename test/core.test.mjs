@@ -1,33 +1,94 @@
 // 規則測試：npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { testWall } from '../js/core/wall.js';
-import { newState, beginDrag, endDrag, step, canReach, contactPos, canPick, tiltOf, bodyJoints, limbEnd } from '../js/core/sim.js';
-import { autoPelvis } from '../js/core/body.js';
+import { testWall, ANGLES } from '../js/core/wall.js';
+import { newState, beginDrag, endDrag, step, canPick, tiltOf, bodyJoints, limbEnd, GRACE } from '../js/core/sim.js';
+import { solveStatics } from '../js/core/statics.js';
+import { findPath } from './path.mjs';
 
 const place = (s, limb, id) => { const h = s.wall.holds[id]; assert.ok(beginDrag(s, limb, h), `拿得起 ${limb}`); s.drag.target = { x: h.x, y: h.y }; endDrag(s); return s.contacts[limb].kind === 'hold' && s.contacts[limb].id === id; };
+const drop = (s, limb, x, y) => { assert.ok(beginDrag(s, limb, { x, y })); s.drag.target = { x, y }; endDrag(s); return s.contacts[limb].kind; };
 const run = (s, sec) => { for (let i = 0; i < sec * 60 && s.phase === 'climb'; i++) step(s, 1 / 60); };
 const play = (s, sec) => { for (let i = 0; i < sec * 60; i++) step(s, 1 / 60); };
 const starts = w => ({ hands: w.holds.filter(h => h.start && h.type !== 'foot').map(h => h.id), feet: w.holds.filter(h => h.start && h.type === 'foot').map(h => h.id) });
-
 function startClimb(s) {
   const { hands, feet } = starts(s.wall);
   assert.ok(place(s, 'lh', hands[0])); assert.ok(place(s, 'rh', hands[1]));
   assert.ok(place(s, 'lf', feet[0])); assert.ok(place(s, 'rf', feet[1]));
 }
 
-test('起攀前只能放起攀點；四肢都在起攀點才開始', () => {
+// ---------- 靜力平衡：物理常識（SPEC 14.7） ----------
+const H = (limb, x, y, type, dir) => ({ limb, x, y, kind: 'hand', type, dir });
+const F = (limb, x, y, legExt = 0.8) => ({ limb, x, y, kind: 'foot', legExt });
+const FW = (limb, x, y) => ({ limb, x, y, kind: 'footWall', legExt: 0.8 });
+const HW = (limb, x, y) => ({ limb, x, y, kind: 'handWall' });
+const four = type => [H('lh', 1.75, 2.0, type), H('rh', 2.25, 2.0, type), F('lf', 1.8, 0.5), F('rf', 2.2, 0.5)];
+const hands = r => (r.effort.lh ?? 0) + (r.effort.rh ?? 0);
+
+test('平衡 1、2：雙手 jug 雙腳踩點，垂直牆撐得住而且手很輕；外傾 35° 手明顯變重', () => {
+  const v = solveStatics(four('jug'), 2, 1.2, 0), o = solveStatics(four('jug'), 2, 1.2, 35);
+  assert.ok(v.ok && o.ok);
+  assert.ok(v.effort.lh < 0.15 && Math.abs(v.effort.lh - v.effort.rh) < 0.01, '左右對稱、出力小');
+  assert.ok(hands(o) > hands(v) * 1.4);
+});
+test('平衡 3：雙手 sloper 在垂直牆撐得住，外傾 20° 和 35° 撐不住；crimp 外傾 35° 撐得住但很吃力', () => {
+  assert.ok(solveStatics(four('sloper'), 2, 1.2, 0).ok);
+  assert.ok(!solveStatics(four('sloper'), 2, 1.2, 20).ok);
+  assert.ok(!solveStatics(four('sloper'), 2, 1.2, 35).ok);
+  const c = solveStatics(four('crimp'), 2, 1.2, 35);
+  assert.ok(c.ok && c.effort.lh > 0.4);
+});
+test('平衡 4：slab 上雙腳踩點可以放開雙手；垂直牆不行', () => {
+  const feet = [F('lf', 1.8, 0.5), F('rf', 2.2, 0.5)];
+  assert.ok(solveStatics(feet, 2, 1.3, -10).ok);
+  assert.ok(!solveStatics(feet, 2, 1.3, 0).ok);
+});
+test('平衡 5：垂直牆上手撐空牆不分擔體重', () => {
+  const r = solveStatics([H('lh', 1.75, 2.0, 'jug'), HW('rh', 2.3, 1.9), F('lf', 1.8, 0.5), F('rf', 2.2, 0.5)], 2, 1.2, 0);
+  assert.ok(r.ok && r.effort.rh < 0.03);
+  assert.ok(!solveStatics([HW('lh', 1.7, 1.9), HW('rh', 2.3, 1.9), F('lf', 1.8, 0.5), F('rf', 2.2, 0.5)], 2, 1.2, 0).ok, '只靠兩手撐牆撐不住');
+});
+test('平衡 6：垂直牆上雙腳踩空牆，手抓 jug 還行，抓 sloper 手要出將近兩倍的力', () => {
+  const smear = type => solveStatics([H('lh', 1.75, 2.0, type), H('rh', 2.25, 2.0, type), FW('lf', 1.8, 0.6), FW('rf', 2.2, 0.6)], 2, 1.2, 0);
+  const j = smear('jug'), sl = smear('sloper');
+  assert.ok(j.ok && j.effort.lh > solveStatics(four('jug'), 2, 1.2, 0).effort.lh * 2, '腳沒有點可踩，手要出更多力');
+  assert.ok(sl.effort.lh > j.effort.lh * 1.7);
+});
+test('平衡 7：外傾牆同側手腳會開門；另一腳踩到軸線另一側的牆面、或把重心移到軸線上，就撐得住', () => {
+  const same = [H('rh', 2.4, 2.0, 'edge'), F('rf', 2.4, 0.5)];
+  assert.ok(!solveStatics(same, 2.1, 1.2, 20).ok, '重心在軸線左邊：開門');
+  assert.ok(solveStatics([...same, FW('lf', 2.8, 0.8)], 2.1, 1.2, 20).ok, '左腳踩到軸線右邊的牆面：頂住了');
+  assert.ok(!solveStatics([...same, FW('lf', 1.6, 0.8)], 2.1, 1.2, 20).ok, '踩在重心同一側沒有用');
+  assert.ok(solveStatics(same, 2.4, 1.2, 20).ok, '重心移到軸線上：不開門');
+});
+test('平衡 8：腿彎很深時腿沒力，要靠手', () => {
+  const deep = solveStatics([H('lh', 1.8, 1.5, 'crimp'), H('rh', 2.2, 1.5, 'crimp'), F('lf', 2.0, 1.0, 0.3)], 2, 1.15, 0);
+  const straight = solveStatics([H('lh', 1.8, 1.5, 'crimp'), H('rh', 2.2, 1.5, 'crimp'), F('lf', 2.0, 0.4, 0.9)], 2, 1.15, 0);
+  assert.ok(deep.effort.lh > straight.effort.lh * 1.5);
+});
+test('平衡：單手、雙手懸掛 jug 撐得住；側拉點要往側邊拉才有用', () => {
+  assert.ok(solveStatics([H('lh', 1.75, 2.0, 'jug'), H('rh', 2.25, 2.0, 'jug')], 2, 1.2, 0).ok);
+  assert.ok(solveStatics([H('lh', 2.0, 2.0, 'jug')], 2, 1.2, 0).ok);
+  const feet = [F('lf', 1.9, 0.5), F('rf', 2.3, 0.5)];
+  assert.ok(solveStatics([H('rh', 2.4, 1.6, 'edge', 90), ...feet], 1.9, 1.2, 0).ok, '側拉點在右、身體往左靠：拉得住');
+  assert.ok(!solveStatics([H('rh', 1.6, 1.6, 'edge', 90), ...feet], 2.3, 1.2, 0).ok, '身體跑到側拉點可抓面的那一側：拉不住');
+});
+
+// ---------- 遊戲規則 ----------
+test('起攀前只能放起攀點；要先有手抓住，腳才能離地；四肢都在起攀點才開始', () => {
   const s = newState(testWall());
   assert.equal(s.phase, 'pre');
   assert.equal(place(s, 'lh', 2), false, '起攀前不能抓非起攀點');
   assert.equal(place(s, 'lf', starts(s.wall).feet[0]), false, '手還沒抓起攀點，腳不能離地踩點');
-  assert.equal(s.contacts.lf.kind, 'ground');
+  assert.equal(drop(s, 'rh', 1.5, 1.6), 'free', '起攀前不能貼牆');
   startClimb(s);
   assert.equal(s.phase, 'climb');
   assert.equal(s.attempts, 1);
+  play(s, 1);
+  assert.ok(s.st.ok && s.unstable === 0, '起攀姿勢撐得住');
 });
 
-test('手不能抓腳點；只剩一隻手時拿不起來', () => {
+test('手不能抓腳點；垂直牆上只剩一隻手抓著時拿不起來', () => {
   const s = newState(testWall());
   startClimb(s);
   const footId = s.wall.holds.find(h => h.type === 'foot' && !h.start).id;
@@ -37,21 +98,69 @@ test('手不能抓腳點；只剩一隻手時拿不起來', () => {
   assert.equal(canPick(s, 'rh'), true);
 });
 
-test('不動也會 pump；岩點越難漲越快；pump 爆了會脫手、雙手都脫就掉落', () => {
+test('外傾越大手越吃力；手放下休息會回復 pump，另一隻手出力變大', () => {
+  const effortAt = angle => { const s = newState(testWall(angle)); startClimb(s); play(s, 1.5); return s; };
+  const v = effortAt(0), o = effortAt(35);
+  assert.ok(o.st.effort.lh + o.st.effort.rh > (v.st.effort.lh + v.st.effort.rh) * 1.3);
+  const before = v.st.effort.lh;
+  v.pump.rh = 60; v.contacts.rh = { kind: 'free' };
+  run(v, 2);
+  assert.ok(v.pump.rh < 50);
+  assert.ok(v.st.effort.lh > before * 1.05, '垂直牆腳踩得好，放一隻手只重一點');
+  const b35 = o.st.effort.lh; o.contacts.rh = { kind: 'free' }; run(o, 1);
+  assert.ok(o.st.effort.lh > b35 * 1.15, '外傾牆放一隻手，另一隻明顯變重');
+});
+
+test('pump 爆了會脫手；撐不住有 0.5 秒緩衝，之後掉落', () => {
   const s = newState(testWall());
   startClimb(s);
-  run(s, 5);
-  assert.ok(s.pump.rh > s.pump.lh, '右手在 edge、左手在 jug，右手應該比較 pump');
-  s.pump.lh = 99.99; s.pump.rh = 99.99; s.contacts.lf = { kind: 'free' }; s.contacts.rf = { kind: 'free' };
-  run(s, 20);
+  play(s, 0.5);
+  s.pump.lh = 100; s.pump.rh = 100;
+  step(s, 1 / 60);
+  assert.ok(s.contacts.lh.kind === 'free' && s.contacts.rh.kind === 'free', '雙手脫手');
+  play(s, GRACE - 0.1);
+  assert.equal(s.phase, 'climb', '緩衝時間內還沒掉');
+  play(s, 0.3);
   assert.equal(s.phase, 'falling');
+});
+
+test('貼牆：手撐空牆幾乎不出力；撐不住時貼牆的手腳先滑掉，再撐不住才掉落', () => {
+  const s = newState(testWall());
+  startClimb(s);
+  assert.equal(drop(s, 'rf', 2.75, 0.7), 'wall', '腳放在沒岩點的牆面上 = 貼牆');
+  assert.equal(drop(s, 'lf', 0.3, 3.9), 'hold', '搆不到的牆面：彈回原來的點');
+  play(s, 1);
+  assert.ok(s.st.ok && s.contacts.rf.kind === 'wall', '雙手抓點、一腳踩點、一腳貼牆：撐得住，腳不會滑');
+  assert.equal(drop(s, 'rh', 2.6, 1.7), 'wall', '手也可以撐牆');
+  play(s, 0.4);
+  assert.ok((s.st.effort.rh ?? 0) < 0.05, '撐牆的手幾乎不出力');
+  // 兩手都改成撐牆：撐不住 → 先滑掉 → 再掉落
+  s.contacts.lh = { kind: 'wall', x: 1.6, y: 1.7 };
+  play(s, GRACE + 0.1);
+  assert.ok(s.phase === 'climb' && s.contacts.lh.kind === 'free' && s.contacts.rh.kind === 'free' && s.contacts.rf.kind === 'free', '貼牆的手腳滑掉了');
+  play(s, GRACE + 0.1);
+  assert.equal(s.phase, 'falling');
+  assert.equal(s.fallReason, '雙手都沒抓著');
+});
+
+test('slab 上雙腳踩穩可以放開雙手站著', () => {
+  const s = newState(testWall(-10));
+  startClimb(s);
+  play(s, 1);
+  s.contacts.rh = { kind: 'free' };
+  play(s, 0.3);
+  assert.equal(canPick(s, 'lh'), true, 'slab 上最後一隻手拿得起來');
+  s.contacts.lh = { kind: 'free' };
+  play(s, 2);
+  assert.equal(s.phase, 'climb');
+  assert.ok(s.st.ok);
 });
 
 test('掉落動畫：自由落體、雙腳著地、倒下躺平，之後才出現結束畫面；計時在脫手時停止', () => {
   const s = newState(testWall());
   startClimb(s);
   s.contacts.lh = { kind: 'hold', id: 6 }; s.contacts.rh = { kind: 'hold', id: 6 }; s.contacts.lf = { kind: 'hold', id: 4 }; s.contacts.rf = { kind: 'hold', id: 4 };
-  play(s, 1);
+  for (let i = 0; i < 30; i++) { step(s, 1 / 60); s.unstable = 0; }
   const high = s.pelvis.y;
   assert.ok(high > 2, '先爬到高處');
   s.stamina = 0.001; run(s, 1);
@@ -73,74 +182,15 @@ test('掉落動畫：自由落體、雙腳著地、倒下躺平，之後才出�
   assert.equal(s.time, t);
 });
 
-test('甩手會回復 pump，另一隻手負擔變重', () => {
-  const s = newState(testWall());
-  startClimb(s);
-  run(s, 1);
-  const before = s.load.lh;
-  s.pump.rh = 60; s.contacts.rh = { kind: 'free' };
-  run(s, 3);
-  assert.ok(s.pump.rh < 45);
-  assert.ok(s.load.lh > before * 1.5);
-});
-
-test('手腳可以貼在牆面上（踢牆、撐牆、flag）', () => {
-  const s = newState(testWall());
-  const drop = (limb, x, y) => { assert.ok(beginDrag(s, limb, { x, y })); s.drag.target = { x, y }; endDrag(s); return s.contacts[limb].kind; };
-  assert.notEqual(drop('lh', 1.5, 1.6), 'wall', '起攀前不能貼牆');
-  startClimb(s);
-  play(s, 0.5); const two = s.load.lh + s.load.rh;
-  assert.equal(drop('rf', 2.75, 0.7), 'wall', '腳放在沒岩點的牆面上 = 貼牆');
-  play(s, 0.5); const flag = s.load.lh + s.load.rh;
-  s.contacts.rf = { kind: 'free' }; play(s, 0.5); const one = s.load.lh + s.load.rh;
-  assert.ok(two < flag && flag < one, `貼牆的腳承重介於踩點和懸空之間 (${two.toFixed(2)} < ${flag.toFixed(2)} < ${one.toFixed(2)})`);
-  assert.equal(drop('lf', 0.3, 3.9), 'hold', '搆不到的牆面：彈回原來的點');
-  assert.equal(drop('rh', 2.6, 1.7), 'wall', '手也可以撐牆');
-  assert.equal(canPick(s, 'lh'), false, '撐牆的手不算抓著，剩下那隻手拿不起來');
-  s.pump.rh = 50; play(s, 2);
-  assert.ok(s.pump.rh < 50 && s.phase === 'climb', '撐牆的手不漲 pump');
-  s.contacts.lh = { kind: 'wall', x: 1.6, y: 1.7 }; play(s, 0.1);
-  assert.equal(s.phase, 'falling', '兩手都沒抓岩點就掉落');
-});
-
-test('雙手在 Top 點穩住 3 秒才算完攀', () => {
-  const s = newState(testWall());
-  startClimb(s);
-  const top = s.wall.holds.find(h => h.top).id;
-  s.contacts.lh = { kind: 'hold', id: top }; s.contacts.rh = { kind: 'hold', id: top };
-  s.contacts.lf = { kind: 'hold', id: 5 }; s.contacts.rf = { kind: 'hold', id: 5 };
-  run(s, 2.5); assert.equal(s.phase, 'climb');
-  run(s, 1); assert.equal(s.phase, 'top');
-});
-
-test('測試牆爬得完（自動模式下搜尋得到從起攀到 Top 的走法）', () => {
-  const w = testWall();
+for (const angle of ANGLES) test(`測試牆 ${angle}° 爬得完，照搜尋到的走法實際爬一遍也能完攀`, () => {
+  const w = testWall(angle), path = findPath(w);
+  assert.ok(path, '找不到完攀的走法');
   const s = newState(w);
-  const { hands, feet } = starts(w);
-  const handHolds = w.holds.filter(h => h.type !== 'foot').map(h => h.id);
-  const allHolds = w.holds.map(h => h.id);
-  const top = w.holds.find(h => h.top).id;
-  const pos = (l, id) => contactPos(s, l, { kind: 'hold', id });
-  const feasible = st => autoPelvis({ lh: pos('lh', st[0]), rh: pos('rh', st[1]), lf: pos('lf', st[2]), rf: pos('rf', st[3]) }).err < 0.015;
-  const key = st => st.join(',');
-  const first = [hands[0], hands[1], feet[0], feet[1]];
-  assert.ok(feasible(first), '起攀姿勢要搆得到');
-  const seen = new Map([[key(first), null]]);
-  let queue = [first], found = null;
-  while (queue.length && !found) {
-    const next = [];
-    for (const st of queue) {
-      if (st[0] === top && st[1] === top) { found = st; break; }
-      for (let i = 0; i < 4; i++) for (const id of i < 2 ? handHolds : allHolds) {
-        if (id === st[i]) continue;
-        const n = st.slice(); n[i] = id;
-        if (seen.has(key(n)) || !feasible(n)) continue;
-        seen.set(key(n), st); next.push(n);
-      }
-    }
-    queue = next;
-  }
-  assert.ok(found, '找不到完攀的走法');
-  let moves = 0; for (let c = found; seen.get(key(c)); c = seen.get(key(c))) moves++;
-  console.log(`  最少 ${moves} 個動作完攀，搜尋了 ${seen.size} 種姿勢`);
+  const mv = ([l, id]) => { const h = w.holds[id]; assert.ok(beginDrag(s, l, h), `拿不起 ${l}`); for (let i = 0; i < 18; i++) step(s, 1 / 60); s.drag.target = { x: h.x, y: h.y }; endDrag(s); };
+  path.start.forEach(mv);
+  let peak = 0;
+  for (const m of path.moves) { run(s, angle >= 35 ? 0.5 : 1.5); assert.equal(s.phase, 'climb', `爬到一半掉了：${s.fallReason}`); mv(m); peak = Math.max(peak, s.pump.lh, s.pump.rh); }
+  run(s, 4);
+  console.log(`  ${angle}°：${path.moves.length} 個動作，搜尋 ${path.popped} 個姿勢，用時 ${s.time.toFixed(0)} 秒，pump 最高 ${peak.toFixed(0)}，剩餘體力 ${s.stamina.toFixed(0)} → ${s.phase}${s.phase === 'fall' || s.phase === 'falling' ? '（' + s.fallReason + '）' : ''}`);
+  assert.equal(s.phase, 'top');
 });
