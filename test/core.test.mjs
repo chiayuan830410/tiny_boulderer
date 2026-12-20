@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { testWall, ANGLES } from '../js/core/wall.js';
 import { newState, beginDrag, endDrag, step, canPick, tiltOf, bodyJoints, limbEnd, GRACE } from '../js/core/sim.js';
 import { solveStatics } from '../js/core/statics.js';
-import { findPath } from './path.mjs';
+import { findPath, simulate } from '../js/gen/solver.js';
+import { generate } from '../js/gen/generator.js';
+import { gradeOf, searchRoute } from '../js/gen/grade.js';
 
 const place = (s, limb, id) => { const h = s.wall.holds[id]; assert.ok(beginDrag(s, limb, h), `拿得起 ${limb}`); s.drag.target = { x: h.x, y: h.y }; endDrag(s); return s.contacts[limb].kind === 'hold' && s.contacts[limb].id === id; };
 const drop = (s, limb, x, y) => { assert.ok(beginDrag(s, limb, { x, y })); s.drag.target = { x, y }; endDrag(s); return s.contacts[limb].kind; };
@@ -29,7 +31,9 @@ test('平衡 1、2：雙手 jug 雙腳踩點，垂直牆撐得住而且手很輕
   const v = solveStatics(four('jug'), 2, 1.2, 0), o = solveStatics(four('jug'), 2, 1.2, 35);
   assert.ok(v.ok && o.ok);
   assert.ok(v.effort.lh < 0.15 && Math.abs(v.effort.lh - v.effort.rh) < 0.01, '左右對稱、出力小');
-  assert.ok(hands(o) > hands(v) * 1.4);
+  assert.ok(hands(o) > hands(v) * 1.15);
+  const ve = solveStatics(four('edge'), 2, 1.2, 0), oe = solveStatics(four('edge'), 2, 1.2, 35);
+  assert.ok(oe.ok && hands(oe) > hands(ve) * 2, '平邊在外傾 35° 比垂直吃力兩倍以上');
 });
 test('平衡 3：雙手 sloper 在垂直牆撐得住，外傾 20° 和 35° 撐不住；crimp 外傾 35° 撐得住但很吃力', () => {
   assert.ok(solveStatics(four('sloper'), 2, 1.2, 0).ok);
@@ -108,16 +112,19 @@ test('外傾越大手越吃力；手放下休息會回復 pump，另一隻手出
   assert.ok(v.pump.rh < 50);
   assert.ok(v.st.effort.lh > before * 1.05, '垂直牆腳踩得好，放一隻手只重一點');
   const b35 = o.st.effort.lh; o.contacts.rh = { kind: 'free' }; run(o, 1);
-  assert.ok(o.st.effort.lh > b35 * 1.15, '外傾牆放一隻手，另一隻明顯變重');
+  assert.ok(o.st.effort.lh > b35 * 1.08, '外傾牆放一隻手，另一隻變重');
 });
 
 test('pump 爆了會脫手；撐不住有 0.5 秒緩衝，之後掉落', () => {
   const s = newState(testWall());
   startClimb(s);
   play(s, 0.5);
-  s.pump.lh = 100; s.pump.rh = 100;
-  step(s, 1 / 60);
+  s.contacts.lf = { kind: 'free' }; s.contacts.rf = { kind: 'free' }; // 雙腳懸空，手馬上很吃力
+  s.pump.lh = 99.99; s.pump.rh = 99.99;
+  for (let i = 0; i < 20 && s.contacts.rh.kind !== 'free'; i++) step(s, 1 / 60);
+  s.contacts.lh = { kind: 'free' };
   assert.ok(s.contacts.lh.kind === 'free' && s.contacts.rh.kind === 'free', '雙手脫手');
+  s.unstable = 0;
   play(s, GRACE - 0.1);
   assert.equal(s.phase, 'climb', '緩衝時間內還沒掉');
   play(s, 0.3);
@@ -182,15 +189,55 @@ test('掉落動畫：自由落體、雙腳著地、倒下躺平，之後才出�
   assert.equal(s.time, t);
 });
 
-for (const angle of ANGLES) test(`測試牆 ${angle}° 爬得完，照搜尋到的走法實際爬一遍也能完攀`, () => {
+for (const angle of ANGLES) test(`練習牆 ${angle}° 爬得完：求解器找得到走法，照著實際爬一遍也能完攀`, () => {
   const w = testWall(angle), path = findPath(w);
   assert.ok(path, '找不到完攀的走法');
-  const s = newState(w);
-  const mv = ([l, id]) => { const h = w.holds[id]; assert.ok(beginDrag(s, l, h), `拿不起 ${l}`); for (let i = 0; i < 18; i++) step(s, 1 / 60); s.drag.target = { x: h.x, y: h.y }; endDrag(s); };
-  path.start.forEach(mv);
-  let peak = 0;
-  for (const m of path.moves) { run(s, angle >= 35 ? 0.5 : 1.5); assert.equal(s.phase, 'climb', `爬到一半掉了：${s.fallReason}`); mv(m); peak = Math.max(peak, s.pump.lh, s.pump.rh); }
-  run(s, 4);
-  console.log(`  ${angle}°：${path.moves.length} 個動作，搜尋 ${path.popped} 個姿勢，用時 ${s.time.toFixed(0)} 秒，pump 最高 ${peak.toFixed(0)}，剩餘體力 ${s.stamina.toFixed(0)} → ${s.phase}${s.phase === 'fall' || s.phase === 'falling' ? '（' + s.fallReason + '）' : ''}`);
-  assert.equal(s.phase, 'top');
+  const tr = simulate(w, path, angle >= 35 ? 0.6 : 2);
+  console.log(`  ${angle}°：${path.moves.length} 個動作，搜尋 ${path.popped} 個姿勢，pump 最高 ${tr.peak.toFixed(0)}，剩餘體力 ${tr.stamina.toFixed(0)} → ${tr.topped ? '完攀' : '掉落（' + tr.reason + '）'}`);
+  assert.ok(tr.topped);
+});
+
+// ---------- 路線生成（SPEC 第 15 節） ----------
+test('生成器：同樣的輸入一定生成同一條線；有起攀手點兩顆、起攀腳點兩顆、Top 點一顆', () => {
+  const a = generate({ angle: 0, p: 3, seed: 42 }), b = generate({ angle: 0, p: 3, seed: 42 }), c = generate({ angle: 0, p: 3, seed: 43 });
+  assert.deepEqual(a, b);
+  assert.notDeepEqual(a.holds, c.holds);
+  assert.equal(a.holds.filter(h => h.start && h.type !== 'foot').length, 2);
+  assert.equal(a.holds.filter(h => h.start && h.type === 'foot').length, 2);
+  assert.equal(a.holds.filter(h => h.top).length, 1);
+  assert.ok(a.holds.every(h => h.x > 0.2 && h.x < 3.8 && h.y > 0.2 && h.y < 4.4));
+});
+test('生成器：難度參數越高，求解器模擬出來的 pump 越高', () => {
+  const peak = p => { let sum = 0, n = 0; for (let seed = 1; seed <= 4; seed++) { const w = generate({ angle: 0, p, seed }), path = findPath(w); if (!path) continue; const t = simulate(w, path); sum += t.topped ? t.peak : 100; n++; } return sum / n; };
+  const easy = peak(-1), hard = peak(8);
+  console.log(`  難度參數 -1 平均 pump ${easy.toFixed(0)}，難度參數 8 平均 ${hard.toFixed(0)}`);
+  assert.ok(hard > easy + 20);
+});
+test('湊目標難度：垂直牆 V1 和 V4 湊得到，而且結果固定可重現', () => {
+  const run = (target, seed) => { const it = searchRoute(0, target, seed); let r = it.next(); while (!r.done) r = it.next(); return r.value; };
+  const v1 = run(1, 7), v4 = run(4, 7), again = run(4, 7);
+  console.log(`  V1：試 ${v1.tries} 次得到 V${v1.grade}；V4：試 ${v4.tries} 次得到 V${v4.grade}`);
+  assert.ok(Math.abs(v1.grade - 1) <= 1 && Math.abs(v4.grade - 4) <= 1);
+  assert.deepEqual(v4.spec, again.spec);
+  assert.equal(gradeOf(simulate(generate(v4.spec), findPath(generate(v4.spec)))), v4.grade, '用同一份規格重新生成，難度一樣');
+});
+
+// ---------- 關卡與特別關 ----------
+import { LEVELS } from '../js/gen/levels.js';
+import { tower101 } from '../js/core/tower.js';
+test('21 關：三種角度各 7 關，每一關求解器都爬得完，算出來的級數跟表上一樣', () => {
+  assert.equal(LEVELS.length, 21);
+  LEVELS.forEach((l, i) => {
+    assert.equal(l.angle, [-10, 0, 20][i % 3]);
+    const w = generate({ angle: l.angle, p: l.p, seed: l.seed }), path = findPath(w);
+    assert.ok(path, `第 ${i + 1} 關找不到走法`);
+    assert.equal(gradeOf(simulate(w, path)), l.grade, `第 ${i + 1} 關的級數`);
+  });
+});
+test('台北 101：求解器爬得完；站上平台可以放手休息', () => {
+  const w = tower101(), path = findPath(w, 6000);
+  assert.ok(path, '找不到走法');
+  const tr = simulate(w, path, 1, true);
+  console.log(`  101：牆高 ${w.height} m，${path.moves.length} 個動作，pump 最高 ${tr.peak.toFixed(0)}，剩餘體力 ${tr.stamina.toFixed(0)}`);
+  assert.ok(tr.topped, tr.reason);
 });

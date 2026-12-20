@@ -11,6 +11,7 @@ export interface Hold {
   dir?: number;    // 受力方向（可抓的那一面朝哪裡，度）：0 朝上（預設）、90 朝右、-90 朝左、180 朝下
   start?: boolean; // 起攀點
   top?: boolean;   // Top 點
+  ledge?: boolean; // 平台：兩腳都站在平台上時不用手也站得住，可以休息
 }
 
 export interface Wall {
@@ -18,6 +19,10 @@ export interface Wall {
   height: number;
   angle: number; // 牆面角度（度）：負的是 slab、0 垂直、正的是外傾
   holds: Hold[];
+  color?: number; // 岩點顏色（0～6）
+  theme?: '101';          // 特別關的外觀
+  ledges?: number[];      // 特別關：每一節頂端平台的高度（只影響畫面）
+  staminaScale?: number;  // 長路線：總體力的消耗除以這個數
 }
 
 export type Limb = 'lh' | 'rh' | 'lf' | 'rf';

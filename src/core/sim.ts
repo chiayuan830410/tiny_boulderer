@@ -8,7 +8,9 @@ export const TOP_HOLD_SECONDS = 3; // 完攀要穩住幾秒
 export const SHAKE_R = 0.36;       // 「手放下休息」那個圈的半徑
 
 // 體力數值（SPEC 14.5）
-const PUMP_K = 20;           // pump 每秒 = PUMP_K × 出力比例^1.5 × 彎臂 × 疲勞 − 回復
+const PUMP_K = 28;           // pump 每秒 = PUMP_K × (出力比例 − 0.08)^1.4 × 彎臂 × 疲勞 − 回復
+/** 出力比例換算成費力程度：很小的出力不算累，越大累得越快 */
+export const strainOf = (e: number): number => Math.pow(Math.max(0, e - 0.08), 1.4);
 const PUMP_RECOVER = 1.0;
 const SHAKE_RECOVER = 7;     // 手放下休息時每秒回復
 const DRAG_RECOVER = 2;      // 手拖在半空時每秒回復
@@ -45,6 +47,7 @@ export interface State {
   goalKey: string;
   stKey: string;
   slipT: number;       // 上次有手腳從牆面滑掉是幾秒前（給畫面提示用）
+  fallFromY: number;   // 從多高掉下來（骨盆高度）
   fallT: number;   // 掉落動畫播了幾秒
   fallVy: number;  // 掉落速度（公尺／秒）
   landT: number;   // 落地後過了幾秒；還沒落地是 -1
@@ -59,7 +62,7 @@ export function newState(wall: Wall, mode: Mode = 'auto', attempts = 0): State {
     contacts: { lh: { kind: 'free' }, rh: { kind: 'free' }, lf: { kind: 'ground', x: cx - 0.15 }, rf: { kind: 'ground', x: cx + 0.15 } },
     pelvis: { x: cx, y: 0.82 }, drag: null,
     pump: { lh: 0, rh: 0 }, stamina: 100, time: 0, topTimer: 0, attempts, moves: 0, fallReason: '',
-    st: null, unstable: 0, goal: { x: cx, y: 0.82 }, goalOk: true, goalKey: '', stKey: '', slipT: 9, fallT: 0, fallVy: 0, landT: -1, landX: 0, fallDir: 1,
+    st: null, unstable: 0, goal: { x: cx, y: 0.82 }, goalOk: true, goalKey: '', stKey: '', slipT: 9, fallFromY: 0, fallT: 0, fallVy: 0, landT: -1, landX: 0, fallDir: 1,
   };
   s.pelvis = autoPelvis(attached(s)).p;
   return s;
@@ -176,7 +179,7 @@ export function endDrag(s: State): void {
   s.contacts[limb] = next;
   if (moved && (next.kind === 'hold' || next.kind === 'wall')) {
     s.moves++;
-    if (s.phase === 'climb') s.stamina = Math.max(0, s.stamina - STAMINA_PER_MOVE);
+    if (s.phase === 'climb') s.stamina = Math.max(0, s.stamina - STAMINA_PER_MOVE / (s.wall.staminaScale ?? 1));
   }
   // 雙手雙腳都在起攀點上 → 起攀
   if (s.phase === 'pre' && LIMBS.every(l => { const c = s.contacts[l]; return c.kind === 'hold' && holdOf(s, c.id).start; })) {
@@ -196,6 +199,11 @@ export function setMode(s: State, m: Mode): void {
   s.mode = m;
 }
 
+/** 兩腳是不是都站在平台上 */
+export function onLedge(s: State, pts: Points = attached(s)): boolean {
+  return (['lf', 'rf'] as const).every(l => { const c = s.contacts[l]; return !!pts[l] && c.kind === 'hold' && !!holdOf(s, c.id).ledge; });
+}
+
 /** 這個姿勢的支點清單（給靜力平衡用）。pts 是撐著身體的手腳位置 */
 export function supportsOf(s: State, pelvis: Vec, pts: Points, kin: Points = pts): Support[] {
   const j = jointsOf(pelvis, kin), out: Support[] = [];
@@ -213,6 +221,11 @@ export function supportsOf(s: State, pelvis: Vec, pts: Points, kin: Points = pts
 
 /** 身體在這個位置時的靜力平衡 */
 export function staticsAt(s: State, pelvis: Vec, pts: Points, kin: Points = pts): Statics {
+  if (onLedge(s, pts)) { // 兩腳都站在平台上：像站在地上一樣，不用手
+    const effort: Statics['effort'] = {}, force: Statics['force'] = {};
+    for (const l of LIMBS) if (pts[l]) { effort[l] = 0; force[l] = [0, isHand(l) ? 0 : 0.5, 0]; }
+    return { ok: true, residual: 0, overload: 0, zc: 0.15, force, effort };
+  }
   return solveStatics(supportsOf(s, pelvis, pts, kin), pelvis.x, pelvis.y + COM_UP, s.wall.angle);
 }
 
@@ -229,7 +242,7 @@ function costAt(s: State, pelvis: Vec, pts: Points, kin: Points, st: Statics): n
   for (const l of LIMBS) {
     const e = st.effort[l];
     if (e === undefined) continue;
-    c += isHand(l) ? Math.pow(e, 1.5) * bendOf(pelvis, kin, l, pts[l]!) : 0.3 * e * e;
+    c += isHand(l) ? strainOf(e) * bendOf(pelvis, kin, l, pts[l]!) + 0.05 * e : 0.3 * e * e;
   }
   return c;
 }
@@ -238,21 +251,22 @@ function costAt(s: State, pelvis: Vec, pts: Points, kin: Points, st: Statics): n
  * 在搆得到的範圍內找最省力的身體位置（自動模式用）。
  * pts：撐著身體的手腳；kin：身體必須搆得到的所有位置（拖曳中的那一肢也算）；prev：目前的位置（差不多省力時就不亂動）
  */
-export function bestPelvis(s: State, pts: Points, kin: Points, prev: Vec): { p: Vec; st: Statics } {
+export function bestPelvis(s: State, pts: Points, kin: Points, prev: Vec, coarse = false): { p: Vec; st: Statics; cost: number } {
   const base = autoTarget(kin);
-  let best: { p: Vec; st: Statics } | null = null, bestCost = Infinity;
+  let best: { p: Vec; st: Statics; cost: number } | null = null, bestCost = Infinity;
   const tryAt = (q: Vec): void => {
     const pr = project(q, kin);
     if (pr.err > 0.015) return;
     const st = staticsAt(s, pr.p, pts, kin);
-    const c = costAt(s, pr.p, pts, kin, st) + 0.15 * dist(pr.p, prev);
-    if (c < bestCost) { bestCost = c; best = { p: pr.p, st }; }
+    const raw = costAt(s, pr.p, pts, kin, st), c = raw + 0.15 * dist(pr.p, prev);
+    if (c < bestCost) { bestCost = c; best = { p: pr.p, st, cost: raw }; }
   };
   tryAt(prev);
-  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) tryAt({ x: base.x + dx * 0.12, y: base.y + dy * 0.12 });
+  if (coarse) { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) tryAt({ x: base.x + dx * 0.2, y: base.y + dy * 0.2 }); } // 求解器用粗格子，快三倍
+  else for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) tryAt({ x: base.x + dx * 0.12, y: base.y + dy * 0.12 });
   if (best) return best;
-  const p = project(base, kin).p;
-  return { p, st: staticsAt(s, p, pts, kin) };
+  const p = project(base, kin).p, st = staticsAt(s, p, pts, kin);
+  return { p, st, cost: costAt(s, p, pts, kin, st) };
 }
 
 const GRAVITY = 9.8;
@@ -268,7 +282,7 @@ function fall(s: State, reason: string): void {
   s.fallReason = reason;
   s.drag = null;
   for (const l of LIMBS) s.contacts[l] = { kind: 'free' };
-  s.fallT = 0; s.fallVy = 0; s.landT = -1;
+  s.fallT = 0; s.fallVy = 0; s.landT = -1; s.fallFromY = s.pelvis.y;
   s.fallDir = s.pelvis.x < s.wall.width / 2 ? 1 : -1; // 往牆面比較寬的那一側倒
 }
 
@@ -352,7 +366,9 @@ export function step(s: State, dt: number): void {
   s.slipT += dt;
   const rise = Math.max(0, s.pelvis.y - y0);
   const feetE = (['lf', 'rf'] as const).map(l => st.effort[l] ?? 0);
-  s.stamina = Math.max(0, s.stamina - (STAMINA_PER_SEC + STAMINA_LEGS * (feetE[0] + feetE[1]) / 2) * dt - RISE_STAMINA * rise);
+  s.stamina = Math.max(0, s.stamina - ((STAMINA_PER_SEC + STAMINA_LEGS * (feetE[0] + feetE[1]) / 2) * dt + RISE_STAMINA * rise) / (s.wall.staminaScale ?? 1));
+  const ledge = onLedge(s, pts);
+  if (ledge) s.stamina = Math.min(100, s.stamina + 4 * dt); // 站在平台上休息：總體力慢慢回復
   const fatigue = 1 + (1 - s.stamina / 100) * 0.8;
   const recover = PUMP_RECOVER * (0.4 + 0.6 * (s.stamina / 100));
   for (const l of ['lh', 'rh'] as const) {
@@ -360,9 +376,10 @@ export function step(s: State, dt: number): void {
     let rate: number;
     if (s.drag && s.drag.limb === l) rate = -DRAG_RECOVER;
     else if (c.kind === 'free') rate = -SHAKE_RECOVER;
+    else if (ledge) rate = -SHAKE_RECOVER / 2;
     else {
       const e = Math.min(1.5, st.effort[l] ?? 0);
-      rate = PUMP_K * Math.pow(e, 1.5) * bendOf(s.pelvis, pts, l, pts[l]!) * fatigue - recover;
+      rate = PUMP_K * strainOf(e) * bendOf(s.pelvis, pts, l, pts[l]!) * fatigue - recover;
       s.pump[l] += RISE_PUMP * rise * e;
     }
     s.pump[l] = Math.max(0, Math.min(100, s.pump[l] + rate * dt));

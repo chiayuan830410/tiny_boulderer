@@ -22,7 +22,7 @@ export interface Statics {
 
 // 手抓岩點：橫向摩擦、往牆裡拉的能力（內凹程度）、力量上限（體重倍數）
 export const HAND: Record<Exclude<HoldType, 'foot'>, { mu: number; pullIn: number; max: number }> = {
-  jug: { mu: 1.0, pullIn: 2.0, max: 1.2 },
+  jug: { mu: 1.0, pullIn: 2.0, max: 1.7 },
   edge: { mu: 0.5, pullIn: 1.0, max: 0.9 },
   pocket: { mu: 0.6, pullIn: 1.2, max: 0.8 },
   pinch: { mu: 0.6, pullIn: 1.2, max: 0.7 },

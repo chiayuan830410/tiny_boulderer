@@ -1,5 +1,5 @@
 const HAND = {
-  jug: { mu: 1, pullIn: 2, max: 1.2 },
+  jug: { mu: 1, pullIn: 2, max: 1.7 },
   edge: { mu: 0.5, pullIn: 1, max: 0.9 },
   pocket: { mu: 0.6, pullIn: 1.2, max: 0.8 },
   pinch: { mu: 0.6, pullIn: 1.2, max: 0.7 },
