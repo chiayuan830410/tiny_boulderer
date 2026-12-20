@@ -2,7 +2,7 @@
 import { LIMBS, Limb, Vec } from './core/types.js';
 import { dist } from './core/body.js';
 import { testWall } from './core/wall.js';
-import { CROUCH_T, State, TOPPLE_T, TOP_HOLD_SECONDS, bail, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from './core/sim.js';
+import { CROUCH_T, State, TOPPLE_T, SNAP, TOP_HOLD_SECONDS, bail, handOnHold, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from './core/sim.js';
 import { GROUND_PX, PPM, Renderer, View } from './render/draw.js';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -66,7 +66,15 @@ cv.addEventListener('pointermove', e => {
   if (s.drag) dragTo(s, p);
   else if (bodyGrab) moveBody(s, { x: p.x + bodyGrab.dx, y: p.y + bodyGrab.dy });
 });
-const release = (): void => { if (s.drag) endDrag(s); bodyGrab = null; };
+const release = (): void => {
+  const d = s.drag;
+  if (d) {
+    // 起攀前手還沒抓點就想把腳踩上去：提示順序
+    if (s.phase === 'pre' && (d.limb === 'lf' || d.limb === 'rf') && !handOnHold(s) && s.wall.holds.some(h => h.start && dist(h, d.target) < SNAP)) say('先用手抓住起攀點，腳才能離地');
+    endDrag(s);
+  }
+  bodyGrab = null;
+};
 cv.addEventListener('pointerup', release);
 cv.addEventListener('pointercancel', release);
 
@@ -90,7 +98,7 @@ function hud(): void {
   $('btnMode').textContent = s.mode === 'auto' ? '重心：自動' : '重心：手動';
   let hint: string;
   if (now < flashUntil) hint = flash;
-  else if (s.phase === 'pre') hint = '把雙手雙腳拖到貼白色膠帶的起攀點，就會開始計時';
+  else if (s.phase === 'pre') hint = handOnHold(s) ? '再把雙腳踩上貼白色膠帶的起攀點，就會開始計時' : '先把手拖到貼白色膠帶的起攀點（拖手掌的白點）';
   else if (s.phase === 'falling' || s.phase === 'fall') hint = s.fallReason;
   else if (s.topTimer > 0) hint = `穩住！${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} 秒`;
   else if (s.drag && (s.drag.limb === 'lh' || s.drag.limb === 'rh')) hint = '亮白框的點搆得到；放進身體旁的虛線圈 = 手放下休息；放在牆面上 = 撐牆';

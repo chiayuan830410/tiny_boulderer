@@ -20,6 +20,8 @@ test('起攀前只能放起攀點；四肢都在起攀點才開始', () => {
   const s = newState(testWall());
   assert.equal(s.phase, 'pre');
   assert.equal(place(s, 'lh', 2), false, '起攀前不能抓非起攀點');
+  assert.equal(place(s, 'lf', starts(s.wall).feet[0]), false, '手還沒抓起攀點，腳不能離地踩點');
+  assert.equal(s.contacts.lf.kind, 'ground');
   startClimb(s);
   assert.equal(s.phase, 'climb');
   assert.equal(s.attempts, 1);

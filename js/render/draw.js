@@ -1,6 +1,6 @@
-import { isHand } from "../core/types.js?v=be4b30b836";
-import { limbSide, twoBone } from "../core/body.js?v=be4b30b836";
-import { CROUCH_T, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=be4b30b836";
+import { isHand } from "../core/types.js?v=ad814065e3";
+import { limbSide, twoBone } from "../core/body.js?v=ad814065e3";
+import { CROUCH_T, SHAKE_R, TOPPLE_T, bodyJoints, canReach, limbEnd, nearestHold, reachableHolds, shakeZone } from "../core/sim.js?v=ad814065e3";
 const PPM = 48;
 const GROUND_PX = 12;
 const C = {

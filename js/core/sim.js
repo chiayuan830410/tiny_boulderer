@@ -1,6 +1,6 @@
-import { LIMBS, isHand } from "./types.js?v=be4b30b836";
-import { ARM, autoPelvis, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=be4b30b836";
-import { HOLD_DIFF } from "./wall.js?v=be4b30b836";
+import { LIMBS, isHand } from "./types.js?v=ad814065e3";
+import { ARM, autoPelvis, dist, jointsOf, limbSide, project, reachFrom } from "./body.js?v=ad814065e3";
+import { HOLD_DIFF } from "./wall.js?v=ad814065e3";
 const SNAP = 0.14;
 const TOP_HOLD_SECONDS = 3;
 const SHAKE_R = 0.36;
@@ -58,9 +58,11 @@ function attached(s) {
   }
   return pts;
 }
+const handOnHold = (s) => ["lh", "rh"].some((l) => s.contacts[l].kind === "hold" && !(s.drag && s.drag.limb === l));
 function allowed(s, limb, h) {
   if (isHand(limb) && h.type === "foot") return false;
   if (s.phase === "pre" && !h.start) return false;
+  if (s.phase === "pre" && !isHand(limb) && !handOnHold(s)) return false;
   return true;
 }
 function canReach(s, limb, target) {
@@ -302,6 +304,7 @@ export {
   contactPos,
   dragTo,
   endDrag,
+  handOnHold,
   lieK,
   limbEnd,
   moveBody,

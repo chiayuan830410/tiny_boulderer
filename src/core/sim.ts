@@ -79,9 +79,13 @@ export function attached(s: State): Points {
   return pts;
 }
 
+/** 有沒有手正抓著岩點（拖在半空的不算） */
+export const handOnHold = (s: State): boolean => (['lh', 'rh'] as Limb[]).some(l => s.contacts[l].kind === 'hold' && !(s.drag && s.drag.limb === l));
+
 function allowed(s: State, limb: Limb, h: Hold): boolean {
   if (isHand(limb) && h.type === 'foot') return false;
   if (s.phase === 'pre' && !h.start) return false;
+  if (s.phase === 'pre' && !isHand(limb) && !handOnHold(s)) return false; // 起攀前：手沒抓著，腳不能離地踩點
   return true;
 }
 

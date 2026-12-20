@@ -47,6 +47,8 @@ try {
   check('桌機顯示整面牆（192×228 的畫布）', await pg.evaluate(() => { const c = document.querySelector('#cv'); return c.width === 192 && c.height === 228; }));
   check('一開始是起攀前', await pg.evaluate(() => __tb.s.phase === 'pre'));
   await pg.screenshot({ path: OUT + '/tb_1_pre.png' });
+  await move(pg, route.start[2]); await pg.waitForTimeout(150);
+  check('手還沒抓起攀點時，腳踩不上去，並提示順序', await pg.evaluate(() => __tb.s.contacts.lf.kind === 'ground' && document.querySelector('#hint').textContent.includes('先用手')));
   for (const m of route.start) await move(pg, m);
   check('雙手雙腳放上起攀點後開始計時', await pg.evaluate(() => __tb.s.phase === 'climb' && __tb.s.attempts === 1));
   await grab(pg, 'rh'); { const [x, y] = await screen(pg, 2.45, 2.2); await pg.mouse.move(x, y, { steps: 5 }); }

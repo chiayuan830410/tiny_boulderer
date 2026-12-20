@@ -1,8 +1,8 @@
-import { LIMBS } from "./core/types.js?v=be4b30b836";
-import { dist } from "./core/body.js?v=be4b30b836";
-import { testWall } from "./core/wall.js?v=be4b30b836";
-import { CROUCH_T, TOPPLE_T, TOP_HOLD_SECONDS, bail, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=be4b30b836";
-import { GROUND_PX, PPM, Renderer } from "./render/draw.js?v=be4b30b836";
+import { LIMBS } from "./core/types.js?v=ad814065e3";
+import { dist } from "./core/body.js?v=ad814065e3";
+import { testWall } from "./core/wall.js?v=ad814065e3";
+import { CROUCH_T, TOPPLE_T, SNAP, TOP_HOLD_SECONDS, bail, handOnHold, bodyJoints, beginDrag, canPick, dragTo, endDrag, limbEnd, moveBody, newState, setMode, step } from "./core/sim.js?v=ad814065e3";
+import { GROUND_PX, PPM, Renderer } from "./render/draw.js?v=ad814065e3";
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), stage = $("stage");
 const ctx = cv.getContext("2d");
@@ -71,7 +71,11 @@ cv.addEventListener("pointermove", (e) => {
   else if (bodyGrab) moveBody(s, { x: p.x + bodyGrab.dx, y: p.y + bodyGrab.dy });
 });
 const release = () => {
-  if (s.drag) endDrag(s);
+  const d = s.drag;
+  if (d) {
+    if (s.phase === "pre" && (d.limb === "lf" || d.limb === "rf") && !handOnHold(s) && s.wall.holds.some((h) => h.start && dist(h, d.target) < SNAP)) say("\u5148\u7528\u624B\u6293\u4F4F\u8D77\u6500\u9EDE\uFF0C\u8173\u624D\u80FD\u96E2\u5730");
+    endDrag(s);
+  }
   bodyGrab = null;
 };
 cv.addEventListener("pointerup", release);
@@ -108,7 +112,7 @@ function hud() {
   $("btnMode").textContent = s.mode === "auto" ? "\u91CD\u5FC3\uFF1A\u81EA\u52D5" : "\u91CD\u5FC3\uFF1A\u624B\u52D5";
   let hint;
   if (now < flashUntil) hint = flash;
-  else if (s.phase === "pre") hint = "\u628A\u96D9\u624B\u96D9\u8173\u62D6\u5230\u8CBC\u767D\u8272\u81A0\u5E36\u7684\u8D77\u6500\u9EDE\uFF0C\u5C31\u6703\u958B\u59CB\u8A08\u6642";
+  else if (s.phase === "pre") hint = handOnHold(s) ? "\u518D\u628A\u96D9\u8173\u8E29\u4E0A\u8CBC\u767D\u8272\u81A0\u5E36\u7684\u8D77\u6500\u9EDE\uFF0C\u5C31\u6703\u958B\u59CB\u8A08\u6642" : "\u5148\u628A\u624B\u62D6\u5230\u8CBC\u767D\u8272\u81A0\u5E36\u7684\u8D77\u6500\u9EDE\uFF08\u62D6\u624B\u638C\u7684\u767D\u9EDE\uFF09";
   else if (s.phase === "falling" || s.phase === "fall") hint = s.fallReason;
   else if (s.topTimer > 0) hint = `\u7A69\u4F4F\uFF01${s.topTimer.toFixed(1)} / ${TOP_HOLD_SECONDS} \u79D2`;
   else if (s.drag && (s.drag.limb === "lh" || s.drag.limb === "rh")) hint = "\u4EAE\u767D\u6846\u7684\u9EDE\u6406\u5F97\u5230\uFF1B\u653E\u9032\u8EAB\u9AD4\u65C1\u7684\u865B\u7DDA\u5708 = \u624B\u653E\u4E0B\u4F11\u606F\uFF1B\u653E\u5728\u7246\u9762\u4E0A = \u6490\u7246";
